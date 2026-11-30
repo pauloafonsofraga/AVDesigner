@@ -2620,10 +2620,12 @@ class ProductionEngineBridge {
         return;
       }
       this.clearJumpMoveArm("wire-pointerdown", { updateHud: false });
-      const dogleg = shiftDogleg && this.scene.selectedWireIds.has(wireHit.wire.wire.id)
+      const doglegEligible = this.scene.selectedWireIds.has(wireHit.wire.wire.id)
         && this.scene.isOrdinaryOrthogonalWire?.(wireHit.wire.wire);
+      const dogleg = shiftDogleg && doglegEligible;
       if (!wireHit.wire.breakout && !(cycleOverlap && wireHit.overlapCount > 1)
-          && (!additiveSelection || dogleg) && this.beginWireSegmentDrag(wireHit, point, world, { dogleg, pointerId: event.pointerId })) {
+          && (!additiveSelection || dogleg) && this.beginWireSegmentDrag(wireHit, point, world,
+            { dogleg, doglegEligible: !cycleOverlap && doglegEligible, pointerId: event.pointerId })) {
         this.updateSelectionHud();
         this.updateInteractionHud("wire-segment-drag", wireHit);
         this.scheduleRender();
@@ -2953,13 +2955,22 @@ class ProductionEngineBridge {
       return;
     }
     if (this.wireSegmentDrag) {
-      if (this.wireSegmentDrag.dogleg) {
+      const drag = this.wireSegmentDrag;
+      if (drag.doglegCandidate && !drag.motionStarted && !drag.dogleg &&
+          event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        this.armWireDogleg(drag);
+      }
+      if (drag.dogleg) {
         this.updateWireDogleg(point);
         return;
       }
+      if (drag.doglegCandidate && !drag.motionStarted) {
+        if (Math.hypot(point.x - drag.startScreen.x, point.y - drag.startScreen.y) < this.wireDoglegThreshold()) return;
+        drag.motionStarted = true;
+      }
+      if (drag.doglegCandidate && !drag.segmentInfo.draggable) return;
       const start = performance.now();
       const world = screenToWorld(this.camera, point);
-      const drag = this.wireSegmentDrag;
       const delta = this.wireSegmentDrag.orientation === "h"
         ? world.y - this.wireSegmentDrag.startWorld.y
         : world.x - this.wireSegmentDrag.startWorld.x;
@@ -3323,7 +3334,12 @@ class ProductionEngineBridge {
     }
     if (isEditableEventTarget(event.target)) return;
     if (globalThis.document?.querySelector(".modal-backdrop:not(.hidden), dialog[open]")) return;
-    if (event.key === "Shift" && this.ready) this.setWireCreationShift(true);
+    if (event.key === "Shift" && this.ready) {
+      this.setWireCreationShift(true);
+      if (!event.altKey && !event.ctrlKey && !event.metaKey && this.wireSegmentDrag?.doglegCandidate) {
+        this.armWireDogleg(this.wireSegmentDrag);
+      }
+    }
     if (!this.ready) {
       if (isEngineCanvasShortcut(event)) {
         consumeEngineShortcut(event);
@@ -4253,7 +4269,7 @@ class ProductionEngineBridge {
     return "point";
   }
 
-  beginWireSegmentDrag(wireHit, screenPoint, worldPoint, { dogleg = false, pointerId } = {}) {
+  beginWireSegmentDrag(wireHit, screenPoint, worldPoint, { dogleg = false, doglegEligible = false, pointerId } = {}) {
     const hit = wireHit?.wire?.wire ? wireHit.wire : wireHit;
     const wire = hit?.wire || wireHit?.wire;
     const segmentIndex = Number.isFinite(Number(hit?.segmentIndex))
@@ -4264,9 +4280,9 @@ class ProductionEngineBridge {
     this.hud?.setMetric("segment hit", info.draggable
       ? `${wire.id}:${info.segmentIndex} ${info.orientation}`
       : `${wire.id}:${segmentIndex} blocked ${info.reason || "unknown"}`);
-    if (!(dogleg ? info.orientation : info.draggable)) return false;
-    const model = dogleg ? this.scene.orthogonalDoglegModel(wire) : null;
-    if (dogleg && !model) return false;
+    const doglegCandidate = doglegEligible && info.orientation
+      ? { pointerId, point: hit.point, halfWidth: 16 / this.camera.zoom } : null;
+    if (!info.draggable && !doglegCandidate) return false;
     this.clearHoverState("wire-segment-drag", { render: false });
     if (!dogleg) this.scene.selectWireOnly(wire.id);
     this.wireSegmentDrag = {
@@ -4275,7 +4291,7 @@ class ProductionEngineBridge {
       orientation: info.orientation,
       startScreen: { ...screenPoint },
       startWorld: { ...worldPoint },
-      dogleg: model ? { model, pointerId, point: hit.point, halfWidth: 16 / this.camera.zoom, pastThreshold: false } : null,
+      doglegCandidate,
       originalFixed: info.fixed,
       currentFixed: info.fixed,
       segmentInfo: {
@@ -4292,9 +4308,22 @@ class ProductionEngineBridge {
       beforeRouteState: wireRouteState(wire),
       moved: false
     };
+    if (dogleg) this.armWireDogleg(this.wireSegmentDrag);
     this.canvas.classList.add("dragging");
     this.updateCanvasCursor();
     return true;
+  }
+
+  armWireDogleg(drag) {
+    // The segment owns the pointer from the press. Shift may choose the drag
+    // mode until real movement starts, but cannot take over a normal drag.
+    if (drag.dogleg || !drag.doglegCandidate || drag.motionStarted) return;
+    const model = this.scene.orthogonalDoglegModel(this.scene.getWire(drag.wireId));
+    if (model) drag.dogleg = { ...drag.doglegCandidate, model, pastThreshold: false };
+  }
+
+  wireDoglegThreshold() {
+    return Math.max(this.dragThresholdPx, 5);
   }
 
   updateWireDogleg(point) {
@@ -4302,7 +4331,7 @@ class ProductionEngineBridge {
     const wire = this.scene.getWire(drag.wireId);
     if (!wire) return;
     const dx = point.x - drag.startScreen.x, dy = point.y - drag.startScreen.y;
-    const threshold = Math.max(this.dragThresholdPx, 5);
+    const threshold = this.wireDoglegThreshold();
     drag.dogleg.pastThreshold ||= Math.hypot(dx, dy) >= threshold;
     if (!drag.dogleg.pastThreshold) return;
     const alongNormal = drag.orientation === "h" ? dy : dx;

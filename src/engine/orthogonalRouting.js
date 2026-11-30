@@ -446,33 +446,43 @@ export function planOrthogonalCreation({ from, to, fromDirection, toDirection, b
   const elbowH = candidate([start, { x: end.x, y: start.y }, end]);
   const elbowV = candidate([start, { x: start.x, y: end.y }, end]);
   const original = candidate(baseline);
-  let preferred = original || elbowH || elbowV;
-  if (!preferred && bodies.length) {
+  const detours = origin => {
+    if (!bodies.length) return [];
     const margin = ORTHOGONAL_EXIT_OFFSET;
-    const xs = [Math.min(start.x, end.x, ...bodies.map(rect => rect.x)) - margin,
-      Math.max(start.x, end.x, ...bodies.map(rect => rect.x + rect.width)) + margin];
-    const ys = [Math.min(start.y, end.y, ...bodies.map(rect => rect.y)) - margin,
-      Math.max(start.y, end.y, ...bodies.map(rect => rect.y + rect.height)) + margin];
-    const detours = [
-      ...ys.map(y => [start, { x: start.x, y }, { x: end.x, y }, end]),
-      ...xs.map(x => [start, { x, y: start.y }, { x, y: end.y }, end])
+    const xs = [Math.min(origin.x, end.x, ...bodies.map(rect => rect.x)) - margin,
+      Math.max(origin.x, end.x, ...bodies.map(rect => rect.x + rect.width)) + margin];
+    const ys = [Math.min(origin.y, end.y, ...bodies.map(rect => rect.y)) - margin,
+      Math.max(origin.y, end.y, ...bodies.map(rect => rect.y + rect.height)) + margin];
+    const routes = [
+      ...ys.map(y => [origin, { x: origin.x, y }, { x: end.x, y }, end]),
+      ...xs.map(x => [origin, { x, y: origin.y }, { x, y: end.y }, end])
     ];
     // Opposite-axis sockets may need to pass one corner of the two bodies.
     if (toDirection && Boolean(fromDirection.x) !== Boolean(toDirection.x)) {
       for (const x of xs) for (const y of ys) {
-        detours.push(fromDirection.x
-          ? [start, { x: start.x, y }, { x, y }, { x, y: end.y }, end]
-          : [start, { x, y: start.y }, { x, y }, { x: end.x, y }, end]);
+        routes.push(fromDirection.x
+          ? [origin, { x: origin.x, y }, { x, y }, { x, y: end.y }, end]
+          : [origin, { x, y: origin.y }, { x, y }, { x: end.x, y }, end]);
       }
     }
-    preferred = detours.map(candidate).find(Boolean);
-  }
+    return routes;
+  };
+  const preferred = original || elbowH || elbowV || detours(start).map(candidate).find(Boolean);
   if (!preferred) return null;
   // The toggle changes the first free leg, not the compulsory socket exit.
   const firstFreeAxis = path => exitsOutward(a, path[1], fromDirection, ORTHOGONAL_EXIT_OFFSET + 1)
     ? (fromDirection.x ? "h" : "v") : segmentOrientation(path[1], path[2] || path[0]) === "h" ? "h" : "v";
-  const other = alternate && [elbowV, elbowH].find(path => path &&
-    firstFreeAxis(path) !== firstFreeAxis(preferred) && !sameOrthogonalRouteGeometry(path, preferred));
+  const isAlternate = path => path && firstFreeAxis(path) !== firstFreeAxis(preferred) &&
+    !sameOrthogonalRouteGeometry(path, preferred);
+  let other = alternate && [elbowV, elbowH].find(isAlternate);
+  if (alternate && !other && a.x !== b.x && a.y !== b.y) {
+    // Outward-facing or close sockets can need a corridor rather than one elbow.
+    // Use the same local body checks, allowing the first free leg to extend the
+    // source stub before turning when the short stub was used by the default.
+    const extendedStart = outwardStub(start, fromDirection);
+    other = [...detours(start), ...detours(extendedStart)]
+      .map(candidate).find(isAlternate);
+  }
   const points = other || preferred;
   return { from: points[0], to: points.at(-1), routeStyle: "orthogonal", routePoints: points.slice(1, -1),
     limited: alternate && !other };

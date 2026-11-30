@@ -27,6 +27,27 @@ test("Shift can change the initial free axis while retaining socket stubs and th
   assertAxes(ends(alternate));
 });
 
+test("outward-facing sockets can toggle to a safe alternate beyond the simple elbows", () => {
+  const options = { from: p(1066, 170), to: p(94, 14), fromDirection: right, toDirection: left,
+    bodies: [{ x: 800, y: 0, width: 260, height: 430 }, { x: 100, y: -156, width: 260, height: 430 }] };
+  for (const reversed of [false, true]) {
+    const ports = reversed
+      ? { ...options, from: options.to, to: options.from, fromDirection: left, toDirection: right }
+      : options;
+    const sign = reversed ? -1 : 1;
+    const normal = planOrthogonalCreation(ports);
+    const alternate = planOrthogonalCreation({ ...ports, alternate: true });
+    assertAxes(ends(alternate));
+    assert.equal(alternate.limited, false);
+    assert.deepEqual(alternate.from, normal.from);
+    assert.deepEqual(alternate.to, normal.to);
+    assert.equal((normal.routePoints[0].x - normal.from.x) * sign, 33);
+    assert.ok((alternate.routePoints[0].x - alternate.from.x) * sign > 33);
+    assert.ok((alternate.to.x - alternate.routePoints.at(-1).x) * sign >= 33);
+    assert.ok(alternate.routePoints.some(point => point.y < -156 || point.y > 430));
+  }
+});
+
 test("collinear ports signal a fallback, and reversed ports use a route outside both bodies", () => {
   const options = { from: p(100, 70), to: p(300, 70), fromDirection: right, toDirection: left, alternate: true };
   const straight = planOrthogonalCreation(options);

@@ -71,6 +71,105 @@ try {
     return [wire.from, ...wire.routePoints, wire.to];
   });
 
+  {
+    const failures = [];
+    const check = async (name, run) => {
+      try {
+        await run();
+        console.log(`PASS: ${name}`);
+      } catch (error) {
+        failures.push(new Error(name, { cause: error }));
+      } finally {
+        await page.mouse.up();
+        await page.keyboard.up("Shift");
+      }
+    };
+    for (const zoom of [.3, 1.15]) {
+      for (const late of [false, true]) {
+        await check(`dogleg at ${Math.round(zoom * 100)}% (Shift ${late ? "after" : "before"} mouse-down)`, async () => {
+          const project = fixture(144, 1);
+          author(project.connections[0], [p(440, 170), p(440, 255), p(650, 255), p(650, 314)]);
+          await load(project, zoom);
+          const location = p(545, 255);
+          await click(location);
+          const before = await read();
+          const plateau = p(location.x, location.y + 32 / zoom);
+          const [px, py] = await screen(plateau);
+          const clip = { x: Math.round(px) - 4, y: Math.round(py) - 4, width: 8, height: 8 };
+          await frame();
+          const beforePixels = await page.screenshot({ clip });
+          if (!late) await page.keyboard.down("Shift");
+          await press(location);
+          if (late) await page.keyboard.down("Shift");
+          await move(plateau);
+          const draft = await read();
+          const [path] = draft.paths;
+          assert.equal(path.length, before.paths[0].length + 4, "the canvas preview should insert four editable vertices");
+          orthogonal(path);
+          assert.deepEqual(path.slice(0, 3), before.paths[0].slice(0, 3));
+          assert.deepEqual(path.slice(-3), before.paths[0].slice(-3));
+          assert.deepEqual(draft.raw, before.raw);
+          await frame();
+          assert.notDeepEqual(await page.screenshot({ clip }), beforePixels, "the new plateau is rendered on canvas");
+          if (late) await page.keyboard.up("Shift");
+          assert.deepEqual((await read()).paths, draft.paths);
+          await page.mouse.up();
+          await page.keyboard.up("Shift");
+          const committed = await read();
+          assert.deepEqual(committed.paths, draft.paths);
+          assert.equal(committed.history, before.history + 1);
+          await page.locator("#undoAction").click();
+          assert.deepEqual((await read()).paths, before.paths);
+          await page.locator("#redoAction").click();
+          assert.deepEqual((await read()).paths, committed.paths);
+        });
+      }
+      for (const layout of ["left to right", "right to left, input first", "right to left, outward-facing ports"]) {
+        await check(`stationary creation at ${Math.round(zoom * 100)}% (${layout})`, async () => {
+          const project = fixture(-156, 0);
+          const inputFirst = layout.includes("input first");
+          if (layout.includes("outward-facing")) {
+            project.devices[0].x = 800;
+            project.devices[1].x = 100;
+          }
+          await load(project, zoom);
+          const start = inputFirst ? "sink" : "source";
+          const end = inputFirst ? "source" : "sink";
+          const outward = inputFirst ? -1 : 1;
+          await press(await port(start));
+          await move(await port(end));
+          const normal = await preview();
+          await page.keyboard.down("Shift");
+          await frame();
+          const alternate = await preview();
+          assert.notDeepEqual(alternate, normal, "Shift should choose a different valid route without moving the mouse");
+          orthogonal(alternate);
+          assert.ok((alternate[1].x - normal[0].x) * outward >= 33);
+          assert.ok((normal.at(-1).x - alternate.at(-2).x) * outward >= 33);
+          assert.deepEqual(alternate[0], normal[0]);
+          assert.deepEqual(alternate.at(-1), normal.at(-1));
+          await page.keyboard.up("Shift");
+          await frame();
+          assert.deepEqual(await preview(), normal);
+          await page.keyboard.down("Shift");
+          await frame();
+          assert.deepEqual(await preview(), alternate);
+          await page.mouse.up();
+          await page.keyboard.up("Shift");
+          const { paths, raw } = await read();
+          const expected = raw[0].from.deviceId === start ? alternate : [...alternate].reverse();
+          assert.deepEqual(paths[0], expected);
+        });
+      }
+    }
+    assert.deepEqual(errors, []);
+    if (failures.length) throw new AggregateError(failures, "Shift gesture acceptance failures");
+    if (process.argv.includes("--shift-retries")) {
+      await browser.close();
+      process.exit(0);
+    }
+  }
+
   await load(fixture(160, 0));
   await press(await port("source"));
   await move(await port("sink"));
@@ -131,7 +230,7 @@ try {
   await page.keyboard.down("Shift"); await press(middle); await move(p(520, 228)); await page.keyboard.press("Escape");
   await page.mouse.up(); await page.keyboard.up("Shift");
   assert.deepEqual(await read(), before, "Escape cancels a dogleg without committing");
-  await page.keyboard.down("Shift"); await press(middle); await move(p(520, 228)); await page.mouse.up(); await page.keyboard.up("Shift");
+  await press(middle); await page.keyboard.down("Shift"); await move(p(520, 228)); await page.keyboard.up("Shift"); await page.mouse.up();
   const dogleg = await read();
   orthogonal(dogleg.paths[0]);
   assert.equal(dogleg.raw[0].routePoints.length, 4);
