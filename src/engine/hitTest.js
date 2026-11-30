@@ -114,27 +114,62 @@ export function hitTestRoutePoint(scene, worldPoint, tolerance = 10, predicate =
   };
 }
 
-export function hitTestWire(scene, worldPoint, tolerance = 8) {
+export function hitTestWire(scene, worldPoint, tolerance = 8, { zoom = 0, cycle = false } = {}) {
   const start = performance.now();
   const candidates = scene.wireIndex.queryRect(toleranceRect(worldPoint, tolerance));
   let best = null;
   let bestDistance = Infinity;
+  const hits = zoom > 0 ? [] : null;
   candidates.forEach(item => {
     const wire = item.payload?.wire || item.wire;
     if (!layerHitAllowed(scene,wire) || wire.selectable === false) return;
     if (scene.meta?.projectLayers?.length && (hitTestDevice(scene,worldPoint).device?.layerOrder || 0) > (wire.layerOrder || 0)) return;
     const breakout = item.payload?.breakout || item.breakout;
-    const result = distanceToPolyline(breakout?.points || scene.wireRenderPolyline(wire), worldPoint);
+    const points = breakout?.points || scene.wireRenderPolyline(wire);
+    const result = distanceToPolyline(points, worldPoint);
+    if (result.distance > tolerance) return;
+    const hit = { wire, breakout, distance: result.distance, segmentIndex: result.segmentIndex, point: result.point };
+    if (hits) {
+      hit.a = points[result.segmentIndex];
+      hit.b = points[result.segmentIndex + 1];
+      hits.push(hit);
+    }
     if (result.distance <= tolerance && result.distance < bestDistance) {
       bestDistance = result.distance;
-      best = { wire, breakout, distance: result.distance, segmentIndex: result.segmentIndex, point: result.point };
+      best = hit;
     }
   });
+  const ordinary = hit => !hit.breakout && scene.isOrdinaryOrthogonalWire?.(hit.wire);
+  let overlapCount = 0;
+  if (hits && best && ordinary(best)) {
+    const tied = hits.filter(hit => (hit.distance - bestDistance) * zoom <= .5 && ordinary(hit));
+    overlapCount = tied.length;
+    if (cycle && tied.length > 1) {
+      tied.sort((a, b) => a.wire.id.localeCompare(b.wire.id));
+      const index = tied.findIndex(hit => scene.selectedWireIds?.has(hit.wire.id));
+      best = tied[(index + 1) % tied.length];
+    } else {
+      best = tied.find(hit => scene.selectedWireIds?.has(hit.wire.id)) || best;
+    }
+  }
   return {
     wire: best,
+    ...(hits ? { overlapCount } : {}),
     candidates: candidates.length,
     ms: performance.now() - start
   };
+}
+
+export function shortOrthogonalSpanWins(scene, routePoint, wireHit, zoom) {
+  if (!routePoint || wireHit?.wire !== routePoint.wire || !wireHit.a || !wireHit.b ||
+      !scene.isOrdinaryOrthogonalWire?.(wireHit.wire) ||
+      !scene.orthogonalSegmentInfo(wireHit.wire.id, wireHit.segmentIndex).draggable) return false;
+  const { a, b, point, distance } = wireHit;
+  const length = Math.hypot(b.x - a.x, b.y - a.y) * zoom;
+  const from = Math.hypot(point.x - a.x, point.y - a.y) * zoom;
+  // The center of a short span is a segment target; its endpoints and the
+  // off-line area around them still belong to the corner handles.
+  return length <= 24 && distance * zoom <= 2.5 && from > length * .13 && from < length * .87;
 }
 
 export function hitTestStageboxFanoutBranch(scene, worldPoint, tolerance = 8) {

@@ -428,6 +428,7 @@ class ProductionEngineBridge {
       this.boundCanvasWrapDoubleClick = null;
     }
     window.removeEventListener("keydown", this.boundKeyDown, true);
+    window.removeEventListener("keyup", this.boundKeyUp, true);
     window.removeEventListener("resize", this.boundResize);
     window.removeEventListener("blur", this.boundJumpBlur);
     if (restoreProduction) this.api.onExit?.();
@@ -1172,6 +1173,7 @@ class ProductionEngineBridge {
       <canvas class="engine-bridge-label-canvas" aria-hidden="true"></canvas>
       <div class="engine-bridge-editor-overlay" aria-hidden="true"></div>
       <div class="engine-bridge-marquee hidden" aria-hidden="true"></div>
+      <div class="engine-bridge-route-status hidden" role="status" aria-live="polite"></div>
       <div class="engine-bridge-error hidden"></div>
       <div class="engine-bridge-loading" role="status" aria-live="polite">
         <div class="engine-bridge-loading-card">
@@ -1188,6 +1190,7 @@ class ProductionEngineBridge {
     this.canvas = this.engineRoot.querySelector(".engine-bridge-canvas");
     this.labelCanvas = this.engineRoot.querySelector(".engine-bridge-label-canvas");
     this.marqueeElement = this.engineRoot.querySelector(".engine-bridge-marquee");
+    this.routeStatus = this.engineRoot.querySelector(".engine-bridge-route-status");
     this.debugPanel = this.engineRoot.querySelector(".engine-bridge-debug");
     this.statusPanel = this.engineRoot.querySelector(".engine-bridge-status");
     this.inspectorPanel = this.engineRoot.querySelector(".engine-bridge-inspector");
@@ -1309,14 +1312,17 @@ class ProductionEngineBridge {
     this.boundCanvasWrapDoubleClick = event => this.handleCanvasWrapDoubleClick(event);
     this.container?.addEventListener("dblclick", this.boundCanvasWrapDoubleClick, true);
     this.boundKeyDown = event => this.handleKeyDown(event);
+    this.boundKeyUp = event => { if (event.key === "Shift") this.setWireCreationShift(false); };
     this.boundResize = () => this.scheduleRender();
     // Engine mode must intercept undo/redo before the production document
     // listener. Letting both handlers see Cmd/Ctrl-Z restores a full
     // production snapshot, which is slow and also resets the engine camera.
     window.addEventListener("keydown", this.boundKeyDown, true);
+    window.addEventListener("keyup", this.boundKeyUp, true);
     window.addEventListener("resize", this.boundResize);
     this.boundJumpBlur = () => {
-      if (!this.pendingJumpPress && !this.jumpLinkCreate && !this.panState
+      if (this.wireCreate?.shiftOrientation) this.setWireCreationShift(false);
+      if (!this.wireSegmentDrag?.dogleg && !this.pendingJumpPress && !this.jumpLinkCreate && !this.panState
         && !this.pendingWireRewire && this.wireCreate?.rewire?.pointerId == null) return;
       this.cancelActiveInteraction("window-blur");
       this.scheduleRender();
@@ -2268,6 +2274,7 @@ class ProductionEngineBridge {
       this.blockInteraction(event, "pointerdown while loading");
       return;
     }
+    if (this.wireSegmentDrag?.dogleg) return;
     const rewirePointerId = this.pendingWireRewire?.pointerId ?? this.wireCreate?.rewire?.pointerId;
     if (rewirePointerId != null && rewirePointerId !== event.pointerId) return;
     if (this.pendingWireRewire || rewirePointerId != null || this.pendingJumpPress || this.jumpLinkCreate) {
@@ -2354,6 +2361,7 @@ class ProductionEngineBridge {
       const surface = connector ? null : hitTestLedSurfaceTarget(this.scene, world, this.wireCreate.from).target;
       const target = connector || surface;
       if (target && target !== this.wireCreate.from) {
+        this.setWireCreationShift(event.shiftKey);
         this.wireCreate.target = target;
         this.completeWireCreate();
       } else if (!target) {
@@ -2383,11 +2391,26 @@ class ProductionEngineBridge {
       return;
     }
     if (this.qsfpBreakoutPointerDown?.(event, point, world)) return;
+    if (event.ctrlKey && !event.shiftKey && !event.metaKey && !event.altKey && isApplePointerPlatform()) {
+      const target = this.contextMenuTarget(event);
+      if ((target?.type === "wire" || target?.type === "wire-corner") &&
+          this.scene.isOrdinaryOrthogonalWire?.(this.scene.getWire(target.engineWireId))) {
+        this.handleContextMenu(event, target);
+        // Some browsers also emit a native contextmenu for this same press.
+        this.noteCtrlLeftClickForContextMenu(event, point);
+        return;
+      }
+    }
     this.scene.selectedBreakout = null;
     if (event.ctrlKey) this.noteCtrlLeftClickForContextMenu(event, point);
     this.capturePointer(event.pointerId);
     const tolerance = this.hitToleranceWorld();
     const additiveSelection = isAdditiveSelectionModifier(event);
+    const shiftDogleg = event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+    const cycleOverlap = event.altKey && !additiveSelection;
+    let cableHit;
+    const wireAtPointer = () => cableHit ??= hitTestWire(this.scene, world, tolerance,
+      { zoom: this.camera.zoom, cycle: cycleOverlap });
 
     const rotationTarget = this.selectedAdapterRotationHit(point);
     if (rotationTarget) {
@@ -2419,7 +2442,13 @@ class ProductionEngineBridge {
     const routeHit = this.shouldHitTestRoutePoints()
       ? this.hitTestEditableRoutePoint(world, tolerance * 1.2)
       : { routePoint: null, candidates: 0, ms: 0 };
-    if (routeHit.routePoint) {
+    const ordinaryCorner = routeHit.routePoint && this.scene.isOrdinaryOrthogonalWire?.(routeHit.routePoint.wire);
+    const yieldCorner = ordinaryCorner && !event.ctrlKey && (
+      (shiftDogleg && wireAtPointer().overlapCount > 0) ||
+      (cycleOverlap && wireAtPointer().overlapCount > 1) ||
+      HitTest.shortOrthogonalSpanWins?.(this.scene, routeHit.routePoint, wireAtPointer().wire, this.camera.zoom) ||
+      hitTestConnector(this.scene, world, this.connectorHitToleranceWorld(), this.camera.zoom).connector);
+    if (routeHit.routePoint && !yieldCorner) {
       this.clearJumpMoveArm("route-point-select", { updateHud: false });
       this.clearHoverState("route-point-select", { render: false });
       this.scene.selectRoutePointOnly(routeHit.routePoint.wire.id, routeHit.routePoint.pointIndex);
@@ -2548,7 +2577,7 @@ class ProductionEngineBridge {
       }
       this.clearHoverState("wire-create-start", { render: false });
       this.scene.selectConnectorOnly(connectorHit.connector.device.id, connectorHit.connector.connector.id);
-      this.beginWireCreate(connectorHit.connector, world);
+      this.beginWireCreate(connectorHit.connector, world, { shiftOrientation: event.shiftKey });
       this.updateSelectionHud();
       this.updateInteractionHud("wire-create", connectorHit);
       this.scheduleRender();
@@ -2580,7 +2609,7 @@ class ProductionEngineBridge {
       this.scheduleRender();
       return;
     }
-    const wireHit = hitTestWire(this.scene, world, tolerance);
+    const wireHit = wireAtPointer();
     if (wireHit.wire) {
       const assemblyId = wireHit.wire.wire.stageboxAssemblyId;
       if (assemblyId) {
@@ -2591,7 +2620,10 @@ class ProductionEngineBridge {
         return;
       }
       this.clearJumpMoveArm("wire-pointerdown", { updateHud: false });
-      if (!wireHit.breakout && !additiveSelection && this.beginWireSegmentDrag(wireHit, point, world)) {
+      const dogleg = shiftDogleg && this.scene.selectedWireIds.has(wireHit.wire.wire.id)
+        && this.scene.isOrdinaryOrthogonalWire?.(wireHit.wire.wire);
+      if (!wireHit.wire.breakout && !(cycleOverlap && wireHit.overlapCount > 1)
+          && (!additiveSelection || dogleg) && this.beginWireSegmentDrag(wireHit, point, world, { dogleg, pointerId: event.pointerId })) {
         this.updateSelectionHud();
         this.updateInteractionHud("wire-segment-drag", wireHit);
         this.scheduleRender();
@@ -2703,12 +2735,12 @@ class ProductionEngineBridge {
     this.beginPendingDrag(point, world, event);
   }
 
-  handleContextMenu(event) {
+  handleContextMenu(event, pointerTarget) {
     if (!this.ready) {
       this.blockInteraction(event, "contextmenu while loading");
       return;
     }
-    if (this.shouldSuppressCtrlLeftClickContextMenu(event)) {
+    if (!pointerTarget && this.shouldSuppressCtrlLeftClickContextMenu(event)) {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation?.();
@@ -2723,7 +2755,7 @@ class ProductionEngineBridge {
     }
     this.scene.selectedBreakout = null;
     this.clearJumpMoveArm("context-menu", { updateHud: false });
-    const target = this.contextMenuTarget(event);
+    const target = pointerTarget || this.contextMenuTarget(event);
     this.clearHoverState("context-menu", { render: false });
     if (!target) {
       this.scene.clearSelection();
@@ -2758,7 +2790,7 @@ class ProductionEngineBridge {
 
   handlePointerMove(event) {
     if (!this.ready) return;
-    const pointerId = this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
+    const pointerId = this.wireSegmentDrag?.dogleg?.pointerId ?? this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
       ?? this.pendingWireRewire?.pointerId ?? this.wireCreate?.rewire?.pointerId;
     if (pointerId != null && pointerId !== event.pointerId) return;
     const pointerStart = performance.now();
@@ -2921,6 +2953,10 @@ class ProductionEngineBridge {
       return;
     }
     if (this.wireSegmentDrag) {
+      if (this.wireSegmentDrag.dogleg) {
+        this.updateWireDogleg(point);
+        return;
+      }
       const start = performance.now();
       const world = screenToWorld(this.camera, point);
       const drag = this.wireSegmentDrag;
@@ -3019,6 +3055,7 @@ class ProductionEngineBridge {
     }
     if (this.wireCreate) {
       const world = screenToWorld(this.camera, point);
+      this.setWireCreationShift(event.shiftKey);
       const gateway = !this.wireCreate.loomId
         ? hitTestLoom(this.scene, world, this.hitToleranceWorld()) : null;
       this.wireCreate.gatewayHover = gateway?.part === "sideA" || gateway?.part === "sideB" ? gateway : null;
@@ -3094,7 +3131,7 @@ class ProductionEngineBridge {
   }
 
   handlePointerUp(event) {
-    const pointerId = this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
+    const pointerId = this.wireSegmentDrag?.dogleg?.pointerId ?? this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
       ?? this.pendingWireRewire?.pointerId ?? this.wireCreate?.rewire?.pointerId;
     if (pointerId != null && pointerId !== event.pointerId) return;
     if (this.pendingWireRewire) this.cancelPendingWireRewire();
@@ -3161,8 +3198,16 @@ class ProductionEngineBridge {
     }
     if (this.routePointDrag) {
       const commitStart = performance.now();
-      const { wireId, beforePoints, beforeRouteState, moved } = this.routePointDrag;
-      if (moved) {
+      const { wireId, sourcePointIndex, beforePoints, beforeRouteState, moved } = this.routePointDrag;
+      const wire = this.scene.getWire(wireId);
+      const unchanged = moved && this.scene.isOrdinaryOrthogonalWire?.(wire) &&
+        sameOrthogonalRouteGeometry(this.scene.wirePoints({ ...wire, routePoints: beforePoints }), this.scene.wirePoints(wire));
+      if (unchanged) {
+        wire.routePoints = beforePoints;
+        this.scene.selectRoutePointOnly(wireId, sourcePointIndex);
+        this.scene.refreshWireIndexes([wireId]);
+        this.renderer.updateDirty(this.scene, { wireIds: [wireId] });
+      } else if (moved) {
         this.scene.refreshWireIndexes([wireId]);
         const afterPoints = cloneRoutePoints(this.scene.getWire(wireId)?.routePoints || []);
         markWireRouteAuthored(this.scene.getWire(wireId));
@@ -3184,11 +3229,15 @@ class ProductionEngineBridge {
     }
     if (this.wireSegmentDrag) {
       const commitStart = performance.now();
-      const { wireId, segmentIndex, beforePoints, beforeRouteState, moved, lastSnap } = this.wireSegmentDrag;
+      if (this.wireSegmentDrag.dogleg) this.updateWireDogleg(point);
+      const { wireId, segmentIndex, beforePoints, beforeRouteState, moved, lastSnap, dogleg } = this.wireSegmentDrag;
       const wire = this.scene.getWire(wireId);
       const unchanged = moved && this.scene.isOrdinaryOrthogonalWire?.(wire) &&
         sameOrthogonalRouteGeometry(this.scene.wirePoints({ ...wire, routePoints: beforePoints }), this.scene.wirePoints(wire));
-      if (unchanged) {
+      if (dogleg && !dogleg.pastThreshold) {
+        this.scene.toggleWireSelection(wireId);
+        this.updateSelectionHud();
+      } else if (unchanged) {
         wire.routePoints = beforePoints;
         this.scene.refreshWireIndexes([wireId]);
         this.renderer.updateDirty(this.scene, { wireIds: [wireId] });
@@ -3235,7 +3284,7 @@ class ProductionEngineBridge {
   }
 
   handlePointerCancel(event) {
-    const pointerId = this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
+    const pointerId = this.wireSegmentDrag?.dogleg?.pointerId ?? this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
       ?? this.pendingWireRewire?.pointerId ?? this.wireCreate?.rewire?.pointerId;
     if (pointerId != null && pointerId !== event.pointerId) return;
     const point = this.eventPoint(event);
@@ -3257,7 +3306,7 @@ class ProductionEngineBridge {
     }
     if ((this.wireCreate?.manual && !this.wireCreate.rewire)
       || (this.wireCreate?.loomId && this.wireCreate.rewire?.pointerId == null)) return;
-    const pointerId = this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
+    const pointerId = this.wireSegmentDrag?.dogleg?.pointerId ?? this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
       ?? this.pendingWireRewire?.pointerId ?? this.wireCreate?.rewire?.pointerId;
     if (pointerId != null && event?.pointerId != null && pointerId !== event.pointerId) return;
     if (!this.rotationDrag && !this.dragSession && !this.pendingDrag && !this.pendingWireRewire && !this.pendingJumpPress && !this.jumpLinkCreate && !this.panState && !this.loomHeadDrag && !this.routePointDrag && !this.wireSegmentDrag && !this.wireCreate && !this.resizeSession && !this.commentBoxDrag && !this.marqueeState) return;
@@ -3274,6 +3323,7 @@ class ProductionEngineBridge {
     }
     if (isEditableEventTarget(event.target)) return;
     if (globalThis.document?.querySelector(".modal-backdrop:not(.hidden), dialog[open]")) return;
+    if (event.key === "Shift" && this.ready) this.setWireCreationShift(true);
     if (!this.ready) {
       if (isEngineCanvasShortcut(event)) {
         consumeEngineShortcut(event);
@@ -4203,7 +4253,7 @@ class ProductionEngineBridge {
     return "point";
   }
 
-  beginWireSegmentDrag(wireHit, screenPoint, worldPoint) {
+  beginWireSegmentDrag(wireHit, screenPoint, worldPoint, { dogleg = false, pointerId } = {}) {
     const hit = wireHit?.wire?.wire ? wireHit.wire : wireHit;
     const wire = hit?.wire || wireHit?.wire;
     const segmentIndex = Number.isFinite(Number(hit?.segmentIndex))
@@ -4214,15 +4264,18 @@ class ProductionEngineBridge {
     this.hud?.setMetric("segment hit", info.draggable
       ? `${wire.id}:${info.segmentIndex} ${info.orientation}`
       : `${wire.id}:${segmentIndex} blocked ${info.reason || "unknown"}`);
-    if (!info.draggable) return false;
+    if (!(dogleg ? info.orientation : info.draggable)) return false;
+    const model = dogleg ? this.scene.orthogonalDoglegModel(wire) : null;
+    if (dogleg && !model) return false;
     this.clearHoverState("wire-segment-drag", { render: false });
-    this.scene.selectWireOnly(wire.id);
+    if (!dogleg) this.scene.selectWireOnly(wire.id);
     this.wireSegmentDrag = {
       wireId: wire.id,
       segmentIndex: info.segmentIndex,
       orientation: info.orientation,
       startScreen: { ...screenPoint },
       startWorld: { ...worldPoint },
+      dogleg: model ? { model, pointerId, point: hit.point, halfWidth: 16 / this.camera.zoom, pastThreshold: false } : null,
       originalFixed: info.fixed,
       currentFixed: info.fixed,
       segmentInfo: {
@@ -4233,7 +4286,7 @@ class ProductionEngineBridge {
       },
       endpointTargets: [this.scene.endpointForWire(wire, "from"), this.scene.endpointForWire(wire, "to")]
         .map(endpoint => info.orientation === "h" ? endpoint.y : endpoint.x),
-      snapTargets: this.scene.orthogonalSegmentSnapTargetsForDrag(wire.id),
+      snapTargets: dogleg ? [] : this.scene.orthogonalSegmentSnapTargetsForDrag(wire.id),
       lastSnap: null,
       beforePoints: cloneRoutePoints(wire.routePoints),
       beforeRouteState: wireRouteState(wire),
@@ -4242,6 +4295,26 @@ class ProductionEngineBridge {
     this.canvas.classList.add("dragging");
     this.updateCanvasCursor();
     return true;
+  }
+
+  updateWireDogleg(point) {
+    const drag = this.wireSegmentDrag;
+    const wire = this.scene.getWire(drag.wireId);
+    if (!wire) return;
+    const dx = point.x - drag.startScreen.x, dy = point.y - drag.startScreen.y;
+    const threshold = Math.max(this.dragThresholdPx, 5);
+    drag.dogleg.pastThreshold ||= Math.hypot(dx, dy) >= threshold;
+    if (!drag.dogleg.pastThreshold) return;
+    const alongNormal = drag.orientation === "h" ? dy : dx;
+    const fixed = drag.originalFixed + alongNormal / this.camera.zoom;
+    const preview = Math.abs(alongNormal) >= threshold
+      ? drag.dogleg.model.insertDogleg(drag.segmentIndex, drag.dogleg.point, fixed, drag.dogleg.halfWidth)
+      : null;
+    if (!preview && !drag.moved) return;
+    wire.routePoints = preview || drag.beforePoints;
+    drag.moved = Boolean(preview);
+    this.renderer.updateDirty(this.scene, { wireIds: [wire.id], refreshCableHops: false });
+    this.scheduleRender();
   }
 
   objectSnappingEnabled() {
@@ -4315,6 +4388,7 @@ class ProductionEngineBridge {
       compatibility: null,
       manual: this.currentWirePlacementMode?.() === "manual" && !options.multiLedSources?.length,
       routeStyle: this.currentWireRouteMode(),
+      shiftOrientation: Boolean(options.shiftOrientation),
       routePoints: [],
       multiLedSources: options.multiLedSources?.map(source => ({
         deviceId: source.deviceId,
@@ -4325,6 +4399,14 @@ class ProductionEngineBridge {
     this.lastCompatibilityTargetKey = "";
     this.canvas.classList.add("dragging", "wire-creating");
     this.updateCanvasCursor();
+  }
+
+  setWireCreationShift(held) {
+    const draft = this.wireCreate;
+    if (draft?.routeStyle !== "orthogonal" || draft.rewire || draft.loomId || draft.multiLedSources?.length ||
+        draft.routePoints.length || draft.shiftOrientation === Boolean(held)) return;
+    draft.shiftOrientation = Boolean(held);
+    this.scheduleRender();
   }
 
   beginPendingWireRewire(hit, endpoint, start, world, pointerId) {
@@ -4781,6 +4863,17 @@ class ProductionEngineBridge {
     };
   }
 
+  ordinaryWireCreationRoute(state, compatibility) {
+    if (!state?.from?.point || state.routeStyle !== "orthogonal" || state.rewire || state.loomId ||
+        state.gatewayHover || state.multiLedSources?.length || state.routePoints.length ||
+        compatibility?.cableAssembly || isIntegratedCableType(compatibility?.resolvedCableType)) return null;
+    const targetPoint = state.target?.point || state.pointerWorld;
+    if (!targetPoint) return null;
+    const wire = { ...wireEndpointPayloadForHit(state.from, "from"), ...wireEndpointPayloadForHit(state.target, "to") };
+    return this.scene.ordinaryOrthogonalCreation(wire, targetPoint,
+      this.wireRouteForEndpoints(state.from.point, targetPoint, state).routePoints, state.shiftOrientation);
+  }
+
   completeWireCreate() {
     if (this.wireCreate?.rewire) {
       this.completeWireRewire();
@@ -4816,9 +4909,14 @@ class ProductionEngineBridge {
     const wireTarget = canonical.targetHit;
     const reversed = wireSource !== source;
     const metadata = this.wireMetadataForHits(wireSource, wireTarget, compatibility);
-    const physicalTailRoute = state?.loomId
+    const creationRoute = this.ordinaryWireCreationRoute?.(state, compatibility);
+    if (creationRoute?.blocked) {
+      this.updateInteractionHud("wire-create blocked by socket geometry");
+      return;
+    }
+    const physicalTailRoute = creationRoute || (state?.loomId
       ? this.wireRouteForEndpoints(state.loomExitPoint || source.point, target.point, state)
-      : this.wireRouteForEndpoints(wireSource.point, wireTarget.point, state);
+      : this.wireRouteForEndpoints(wireSource.point, wireTarget.point, state));
     const route = reversed
       ? { ...physicalTailRoute, routePoints: [...physicalTailRoute.routePoints].reverse() }
       : physicalTailRoute;
@@ -5635,9 +5733,14 @@ class ProductionEngineBridge {
     if (!this.wireCreate && isJumpConnectorHit(connectorHit.connector)) {
       connectorHit = { connector: null, candidates: connectorHit.candidates, ms: connectorHit.ms };
     }
-    const routeHit = !connectorHit.connector && this.shouldHitTestRoutePoints()
+    let routeHit = !connectorHit.connector && this.shouldHitTestRoutePoints()
       ? this.hitTestEditableRoutePoint(world, tolerance * 1.2)
       : { routePoint: null, candidates: 0, ms: 0 };
+    const pathHit = !connectorHit.connector && (!routeHit.routePoint || this.scene.isOrdinaryOrthogonalWire?.(routeHit.routePoint.wire))
+      ? hitTestWire(this.scene, world, tolerance, { zoom: this.camera.zoom }) : null;
+    if (pathHit && routeHit.routePoint && HitTest.shortOrthogonalSpanWins?.(this.scene, routeHit.routePoint, pathHit.wire, this.camera.zoom)) {
+      routeHit = { ...routeHit, routePoint: null };
+    }
     const trunkHit = !connectorHit.connector && !routeHit.routePoint
       ? hitTestLoomTrunk(this.scene, world, tolerance)
       : null;
@@ -5652,7 +5755,7 @@ class ProductionEngineBridge {
     }
     const wireHit = routeHit.routePoint || connectorHit.connector
       ? { wire: null, candidates: 0, ms: 0 }
-      : hitTestWire(this.scene, world, tolerance);
+      : pathHit || hitTestWire(this.scene, world, tolerance, { zoom: this.camera.zoom });
     let deviceHit = { device: null, ms: 0 };
     if (!routeHit.routePoint && !connectorHit.connector && !wireHit.wire) {
       const foregroundObjectHit = this.hitTestPreciseCanvasObject(world, tolerance, {
@@ -5723,12 +5826,15 @@ class ProductionEngineBridge {
     const point = this.eventPoint(event);
     const world = screenToWorld(this.camera, point);
     const tolerance = this.hitToleranceWorld();
+    let cableHit;
+    const wireAtPointer = () => cableHit ??= hitTestWire(this.scene, world, tolerance, { zoom: this.camera.zoom });
     const portalHit = hitTestLoomPortal(this.scene, world, tolerance);
     if (portalHit) return { type: "loom", loomId: portalHit.loomId,
       part: "portal", portalKey: portalHit.key, clickedWorld: { ...world } };
     if (this.shouldHitTestRoutePoints()) {
       const routeHit = this.hitTestEditableRoutePoint(world, tolerance * 1.2);
-      if (routeHit.routePoint) {
+      if (routeHit.routePoint && (!this.scene.isOrdinaryOrthogonalWire?.(routeHit.routePoint.wire) ||
+          !HitTest.shortOrthogonalSpanWins?.(this.scene, routeHit.routePoint, wireAtPointer().wire, this.camera.zoom))) {
         const wire = routeHit.routePoint.wire;
         const point = wire.routePoints?.[routeHit.routePoint.pointIndex];
         return {
@@ -5756,7 +5862,7 @@ class ProductionEngineBridge {
     const loomHit = hitTestLoom(this.scene, world, tolerance);
     if (loomHit && loomHit.part !== "trunk") return { type: "loom", loomId: loomHit.loomId, ...loomHit,
       clickedWorld: { ...world } };
-    const wireHit = hitTestWire(this.scene, world, tolerance);
+    const wireHit = wireAtPointer();
     if (wireHit.wire) {
       const wire = wireHit.wire.wire;
       if (wire.stageboxAssemblyId) return this.contextMenuObjectTarget(this.scene.getDevice(wire.stageboxAssemblyId));
@@ -5834,6 +5940,7 @@ class ProductionEngineBridge {
     const wireTargetValid = this.wireCreate?.target ? compatibility.valid && !rejectionReason : false;
     const tempTo = this.wireCreate?.gatewayHover?.point || this.wireCreate?.target?.point || this.wireCreate?.pointerWorld;
     const rewire = this.wireCreate?.rewire;
+    const creationRoute = this.ordinaryWireCreationRoute?.(this.wireCreate, compatibility);
     const target = this.wireCreate?.target;
     const repaired = rewire && target && !this.wireCreate.loomId && !this.wireCreate.gatewayHover
       ? this.scene.previewOrthogonalRewire?.(rewire.originalWire, rewire.detachedSide, target.device.id,
@@ -5847,17 +5954,17 @@ class ProductionEngineBridge {
     const exitDirection = hit => this.scene.connectorExitDirection?.(hit?.device, hit?.connector, hit?.anchorId);
     const fixedDirection = this.wireCreate?.loomExitPoint || rewire?.loomTail ? null : exitDirection(this.wireCreate?.from);
     const targetDirection = this.wireCreate?.gatewayHover ? null : exitDirection(this.wireCreate?.target);
-    const tempRoute = repaired || (this.wireCreate
+    const tempRoute = repaired || creationRoute || (this.wireCreate
       ? rewire
         ? rewire.loomTail
           ? this.wireRouteForEndpoints(previewFrom, previewTo, this.wireCreate)
           : rewirePreviewRoute(rewire.originalWire, previewFrom, previewTo, rewire.detachedSide)
         : this.wireRouteForEndpoints(previewFrom, previewTo)
       : null);
-    const tempWire = this.wireCreate
+    const tempWire = this.wireCreate && !creationRoute?.blocked
       ? {
-        from: repaired?.from || previewFrom,
-        to: repaired?.to || previewTo,
+        from: repaired?.from || creationRoute?.from || previewFrom,
+        to: repaired?.to || creationRoute?.to || previewTo,
         fromDirection: !rewire?.loomTail && rewire?.detachedSide === "from" ? targetDirection : fixedDirection,
         toDirection: !rewire?.loomTail && rewire?.detachedSide === "from" ? fixedDirection : targetDirection,
         color: this.wireCreate.color,
@@ -5960,6 +6067,9 @@ class ProductionEngineBridge {
       selectedQsfpBreakout: this.scene.selectedBreakout,
       selectedRoutePoints: this.scene.selectedRoutePointKeys,
       suppressedWireIds: rewire ? new Set([rewire.wireId]) : new Set(),
+      wireCreationNotice: this.wireCreate?.target && compatibility.valid
+        ? creationRoute?.blocked ? "No clear connector exit" : creationRoute?.limited ? "Alternate bend unavailable" : ""
+        : "",
       tempWire: multiTempWires[0] || tempWire,
       tempWires: loomEntryTempWire ? [loomEntryTempWire, tempWire].filter(Boolean) : multiTempWires,
       gatewayHover: this.wireCreate?.gatewayHover || null,
@@ -10907,12 +11017,17 @@ class ProductionEngineBridge {
     this.renderFrame = requestAnimationFrame(() => {
       const rafStart = performance.now();
       this.renderFrame = null;
+      const interactionState = this.interactionRenderState();
+      if (this.routeStatus && this.routeStatus.textContent !== interactionState.wireCreationNotice) {
+        this.routeStatus.textContent = interactionState.wireCreationNotice;
+        this.routeStatus.classList.toggle("hidden", !interactionState.wireCreationNotice);
+      }
       const renderMs = this.renderer.draw(this.scene, this.camera, {
         selectedIds: new Set(this.includeStageboxEnds([...this.scene.selectedIds])),
         selectedRackIds: this.scene.selectedRackIds,
         selectedWireIds: this.scene.selectedWireIds,
         dragSession: this.dragSession,
-        interactionState: this.interactionRenderState(),
+        interactionState,
         renderOptions: this.renderOptions
       });
       this.hud.recordFrame(renderMs);
@@ -11581,6 +11696,19 @@ function injectBridgeStyles() {
     .engine-bridge-debug .hud-row span { color: #aeb9c6; }
     .engine-bridge-debug .hud-row strong { color: #eef5ff; font-weight: 700; }
     .engine-bridge-debug .hud-row-warning strong { color: #ff7904; }
+    .engine-bridge-route-status {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      z-index: 4;
+      padding: 5px 9px;
+      border: 1px solid #52616f;
+      border-radius: 5px;
+      background: #20262d;
+      color: #edf2f7;
+      font: 700 calc(12px + 1pt)/1.2 Cabin, system-ui, sans-serif;
+      pointer-events: none;
+    }
     .engine-bridge-root .hidden { display: none !important; }
   `;
   document.head.appendChild(style);

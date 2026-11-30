@@ -419,6 +419,65 @@ export function repairDirectedOrthogonalRoute({
   return route;
 }
 
+function crossesBody(a, b, rect) {
+  if (a.x === b.x) return a.x > rect.x && a.x < rect.x + rect.width &&
+    rangesOverlap(Math.min(a.y, b.y), Math.max(a.y, b.y), rect.y, rect.y + rect.height);
+  return a.y > rect.y && a.y < rect.y + rect.height &&
+    rangesOverlap(Math.min(a.x, b.x), Math.max(a.x, b.x), rect.x, rect.x + rect.width);
+}
+
+// This only considers the two attached bodies, not other obstacles on the canvas.
+export function planOrthogonalCreation({ from, to, fromDirection, toDirection, bodies = [], baseline = [], alternate = false }) {
+  const a = routePoint(from), b = routePoint(to);
+  const start = outwardStub(a, fromDirection), end = toDirection ? outwardStub(b, toDirection) : b;
+  const candidate = interior => {
+    const path = routePointsWithoutCollinearCollapse([a, ...interior, b]);
+    const clearance = path.length > 2 ? ORTHOGONAL_EXIT_OFFSET : 0;
+    if (path.length < 2 || !exitsOutward(a, path[1], fromDirection, clearance)
+        || toDirection && !exitsOutward(b, path.at(-2), toDirection, clearance)) return null;
+    for (let i = 1; i < path.length; i += 1) {
+      const prev = path[i - 1], point = path[i];
+      if (!segmentOrientation(prev, point) || bodies.some(rect => crossesBody(prev, point, rect))) return null;
+      const earlier = path[i - 2];
+      if (earlier && isCollinear(earlier, prev, point) && !redundantPoint(earlier, prev, point)) return null;
+    }
+    return path;
+  };
+  const elbowH = candidate([start, { x: end.x, y: start.y }, end]);
+  const elbowV = candidate([start, { x: start.x, y: end.y }, end]);
+  const original = candidate(baseline);
+  let preferred = original || elbowH || elbowV;
+  if (!preferred && bodies.length) {
+    const margin = ORTHOGONAL_EXIT_OFFSET;
+    const xs = [Math.min(start.x, end.x, ...bodies.map(rect => rect.x)) - margin,
+      Math.max(start.x, end.x, ...bodies.map(rect => rect.x + rect.width)) + margin];
+    const ys = [Math.min(start.y, end.y, ...bodies.map(rect => rect.y)) - margin,
+      Math.max(start.y, end.y, ...bodies.map(rect => rect.y + rect.height)) + margin];
+    const detours = [
+      ...ys.map(y => [start, { x: start.x, y }, { x: end.x, y }, end]),
+      ...xs.map(x => [start, { x, y: start.y }, { x, y: end.y }, end])
+    ];
+    // Opposite-axis sockets may need to pass one corner of the two bodies.
+    if (toDirection && Boolean(fromDirection.x) !== Boolean(toDirection.x)) {
+      for (const x of xs) for (const y of ys) {
+        detours.push(fromDirection.x
+          ? [start, { x: start.x, y }, { x, y }, { x, y: end.y }, end]
+          : [start, { x, y: start.y }, { x, y }, { x: end.x, y }, end]);
+      }
+    }
+    preferred = detours.map(candidate).find(Boolean);
+  }
+  if (!preferred) return null;
+  // The toggle changes the first free leg, not the compulsory socket exit.
+  const firstFreeAxis = path => exitsOutward(a, path[1], fromDirection, ORTHOGONAL_EXIT_OFFSET + 1)
+    ? (fromDirection.x ? "h" : "v") : segmentOrientation(path[1], path[2] || path[0]) === "h" ? "h" : "v";
+  const other = alternate && [elbowV, elbowH].find(path => path &&
+    firstFreeAxis(path) !== firstFreeAxis(preferred) && !sameOrthogonalRouteGeometry(path, preferred));
+  const points = other || preferred;
+  return { from: points[0], to: points.at(-1), routeStyle: "orthogonal", routePoints: points.slice(1, -1),
+    limited: alternate && !other };
+}
+
 function preserveStoredRoutePoints(points, originals) {
   const matches = new Map();
   for (const original of originals) {
@@ -439,9 +498,11 @@ function preserveStoredRoutePoints(points, originals) {
 // mutated frame. This is the key distinction between a yEd-style route and a
 // loose collection of independently moving points.
 export class OrthogonalRouteModel {
-  constructor({ routePoints = [], from, to, preserveRoutePoints = false } = {}) {
+  constructor({ routePoints = [], from, to, preserveRoutePoints = false, fromDirection = null, toDirection = null } = {}) {
     this.from = routePoint(from);
     this.to = routePoint(to);
+    this.fromDirection = fromDirection;
+    this.toDirection = toDirection;
     const stored = preserveRoutePoints ? routePoints : normalizeOrthogonalRoutePoints(routePoints);
     this.storedPoints = preserveRoutePoints ? routePoints : null;
     this.fullPoints = stored.length
@@ -500,10 +561,35 @@ export class OrthogonalRouteModel {
     return this.storedPoints ? preserveStoredRoutePoints(this.routePoints, this.storedPoints) : this.routePoints.map(routePoint);
   }
 
+  insertDogleg(segmentIndex, at, fixed, halfWidth) {
+    const segment = this.segments[segmentIndex];
+    if (!segment?.orientation || routeCoord(fixed) === segment.fixed) return null;
+    const axis = segment.orientation === "h" ? "x" : "y";
+    const cross = axis === "x" ? "y" : "x";
+    const forward = segment.a[axis] < segment.b[axis];
+    // Preserve the socket stubs even when the selected span is a straight cable.
+    const firstMargin = segmentIndex === 0 ? ORTHOGONAL_EXIT_OFFSET : 1;
+    const lastMargin = segmentIndex === this.segments.length - 1 ? ORTHOGONAL_EXIT_OFFSET : 1;
+    const min = segment.min + (forward ? firstMargin : lastMargin);
+    const max = segment.max - (forward ? lastMargin : firstMargin);
+    if (max - min < 2) return null;
+    const width = Math.max(2, Math.min(Math.round(halfWidth * 2), max - min));
+    const start = Math.max(min, Math.min(max - width, routeCoord(at[axis] - width / 2)));
+    const s = forward ? start : start + width, e = forward ? start + width : start;
+    const route = this.editableRoutePoints();
+    route.splice(segmentIndex, 0,
+      { [axis]: s, [cross]: segment.fixed }, { [axis]: s, [cross]: routeCoord(fixed) },
+      { [axis]: e, [cross]: routeCoord(fixed) }, { [axis]: e, [cross]: segment.fixed });
+    return route;
+  }
+
   moveSegment(segmentIndex, fixed) {
     const info = this.segmentInfo(segmentIndex);
     if (!info.draggable) return { ...info, routePoints: this.routePoints.map(routePoint), moved: false };
-    const clearance = adjacentEndpointClearance({ info, fixed, from: this.from, to: this.to });
+    const axis = info.orientation === "v" ? "x" : "y";
+    const clearance = this.fromDirection && this.toDirection
+      ? this.constrainSocketRuns(axis, info.fixed, fixed, segmentIndex === 1, segmentIndex === this.segments.length - 2)
+      : adjacentEndpointClearance({ info, fixed, from: this.from, to: this.to });
     const nextFixed = clearance.value;
     const updated = this.fullPoints.map(routePoint);
     if (info.orientation === "h") {
@@ -538,6 +624,16 @@ export class OrthogonalRouteModel {
   }
 
   moveCorner(pointIndex, nextPoint) {
+    const corner = this.corners[pointIndex];
+    if (corner && this.fromDirection && this.toDirection) {
+      nextPoint = { ...nextPoint };
+      for (const axis of ["x", "y"]) {
+        const span = axis === "x" ? "v" : "h";
+        nextPoint[axis] = this.constrainSocketRuns(axis, corner.point[axis], nextPoint[axis],
+          pointIndex === 0 || pointIndex === 1 && corner.previousOrientation === span,
+          pointIndex === this.corners.length - 1 || pointIndex === this.corners.length - 2 && corner.nextOrientation === span).value;
+      }
+    }
     const moved = moveOrthogonalCornerPoints({
       routePoints: this.editableRoutePoints(),
       pointIndex,
@@ -550,6 +646,20 @@ export class OrthogonalRouteModel {
       moved.routePoints = preserveStoredRoutePoints(moved.routePoints, this.storedPoints);
     }
     return moved;
+  }
+
+  constrainSocketRuns(axis, original, proposed, atFrom, atTo) {
+    let min = -Infinity, max = Infinity;
+    for (const [enabled, endpoint, direction] of [[atFrom, this.from, this.fromDirection], [atTo, this.to, this.toDirection]]) {
+      const sign = direction[axis];
+      if (!enabled || !sign) continue;
+      const reach = Math.min(ORTHOGONAL_EXIT_OFFSET, Math.max(1, (original - endpoint[axis]) * sign));
+      if (sign > 0) min = Math.max(min, endpoint[axis] + reach);
+      else max = Math.min(max, endpoint[axis] - reach);
+    }
+    const requested = routeCoord(proposed);
+    const value = min > max ? original : Math.max(min, Math.min(max, requested));
+    return { value, adjusted: value !== requested, adjustments: [] };
   }
 
   diagnostics() {

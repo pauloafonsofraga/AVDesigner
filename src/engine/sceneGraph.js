@@ -4,11 +4,13 @@ import { SpatialIndex } from "./spatialIndex.js";
 import {
   cleanOrthogonalRoutePoints,
   cleanEditedOrthogonalSegment,
+  createOrthogonalRouteModel,
   moveOrthogonalRouteSegment,
   moveOrthogonalRoutePoint,
   orthogonalRouteSegmentsForWire,
   orthogonalRouteSegmentInfo,
   orthogonalWirePoints,
+  planOrthogonalCreation,
   repairDirectedOrthogonalRoute,
   routePointsForMovedEndpoints,
   snapOrthogonalSegmentFixed,
@@ -1674,6 +1676,8 @@ export class SceneGraph {
         // eventually produces the diagonal/ghost behavior seen in Iteration 37.
         routePoints,
         preserveRoutePoints: this.isOrdinaryOrthogonalWire(wire),
+        fromDirection: this.isOrdinaryOrthogonalWire(wire) ? this.orthogonalSocketDirection(wire, "from") : null,
+        toDirection: this.isOrdinaryOrthogonalWire(wire) ? this.orthogonalSocketDirection(wire, "to") : null,
         pointIndex: editPointIndex,
         nextPoint: { x, y },
         from: this.endpointForWire(wire, "from"),
@@ -1778,6 +1782,8 @@ export class SceneGraph {
       // is now an endpoint stub. Legacy always drags from stable start geometry.
       routePoints: Array.isArray(sourceRoutePoints) ? sourceRoutePoints : wire.routePoints,
       preserveRoutePoints: this.isOrdinaryOrthogonalWire(wire),
+      fromDirection: this.isOrdinaryOrthogonalWire(wire) ? this.orthogonalSocketDirection(wire, "from") : null,
+      toDirection: this.isOrdinaryOrthogonalWire(wire) ? this.orthogonalSocketDirection(wire, "to") : null,
       segmentIndex,
       fixed,
       from: this.endpointForWire(wire, "from"),
@@ -1788,6 +1794,12 @@ export class SceneGraph {
     this.dirtyWires.add(wireId);
     if (refreshIndexes) this.refreshWireIndexes([wireId]);
     return moved;
+  }
+
+  orthogonalDoglegModel(wire) {
+    if (!this.isOrdinaryOrthogonalWire(wire)) return null;
+    return createOrthogonalRouteModel({ from: this.endpointForWire(wire, "from"),
+      to: this.endpointForWire(wire, "to"), routePoints: wire.routePoints, preserveRoutePoints: true });
   }
 
   finalizeSnappedOrthogonalSegment(wireId, { refreshIndexes = true, segmentIndex = -1 } = {}) {
@@ -2086,6 +2098,17 @@ export class SceneGraph {
     if (!connector || this.compactRackPortForConnector(device, connector)) return null;
     const anchor = connectorDisplayAnchorById(device, connector, wire[`${end}AnchorId`], this.connectorDisplayLayoutForDevice(device));
     return ORTHOGONAL_SOCKET_DIRECTIONS[anchor?.side || connector.side] || null;
+  }
+
+  ordinaryOrthogonalCreation(wire, cursor, baseline, alternate) {
+    const fromDirection = this.orthogonalSocketDirection(wire, "from");
+    const toDirection = wire.toDeviceId && this.orthogonalSocketDirection(wire, "to");
+    if (!fromDirection || wire.toSurfaceId || wire.toDeviceId && !toDirection) return null;
+    const from = this.endpointForWire(wire, "from");
+    const to = toDirection ? this.endpointForWire(wire, "to") : cursor;
+    const bodies = [this.getDevice(wire.fromDeviceId), this.getDevice(wire.toDeviceId)].filter(Boolean);
+    return planOrthogonalCreation({ from, to, fromDirection, toDirection, bodies, baseline, alternate }) ||
+      { from, to, routeStyle: "orthogonal", routePoints: [], blocked: true };
   }
 
   repairOrdinaryWireEnds(wire, fromMoved, toMoved, endpoints = {}) {
