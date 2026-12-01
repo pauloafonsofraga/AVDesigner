@@ -62,6 +62,35 @@ test("segment and corner drag cannot cross their socket stubs", () => {
   assert.equal(vertical.moveSegment(1, 240).fixed, 67);
 });
 
+test("snapping a corner removes only the local overlapping spur after the drag", () => {
+  const from = p(100, 50), to = p(700, 240);
+  const prefix = [{ ...p(240, 50), id: "existing-backtrack" }, p(190, 50), p(190, 90)];
+  const routePoints = [...prefix, p(385, 90), p(385, 200), p(340, 200), p(340, 240)];
+  const model = createOrthogonalRouteModel({ from, to, routePoints, fromDirection: right, toDirection: left, preserveRoutePoints: true });
+  for (const zoom of [.3, 1, 1.6]) {
+    const move = model.moveCorner(4, p(415, 240 - 4 / zoom), { snapZoom: zoom });
+    assert.deepEqual(move.cornerSnap.guides, { y: 240 });
+    assert.deepEqual(move.routePoints.slice(-3), [p(415, 90), p(415, 240), p(340, 240)], "preview stays snapped while dragging");
+    assert.deepEqual(move.cornerSnap.routePoints, [...prefix, p(415, 90), p(415, 240)]);
+    assert.equal(move.cornerSnap.pointIndex, 4);
+  }
+  assert.equal(model.moveCorner(4, p(415, 235)).cornerSnap, undefined, "snapping can be off");
+  assert.equal(model.moveCorner(4, p(415, 232), { snapZoom: 1 }).cornerSnap, undefined, "outside snap tolerance");
+  assert.equal(model.moveCorner(4, p(300, 238), { snapZoom: 1 }).cornerSnap, undefined, "outside target run");
+  assert.equal(model.moveCorner(4, p(685, 238), { snapZoom: 1 }).cornerSnap, undefined, "socket lead must not get too short");
+});
+
+test("corner spur cleanup works in reverse and on a vertical run", () => {
+  const transpose = ({ x, y }) => p(y, x);
+  const points = [p(700, 240), p(340, 240), p(340, 200), p(385, 200), p(385, 50), p(100, 50)].map(transpose);
+  const model = createOrthogonalRouteModel({ from: points[0], to: points.at(-1), routePoints: points.slice(1, -1),
+    fromDirection: top, toDirection: bottom, preserveRoutePoints: true });
+  const move = model.moveCorner(2, transpose(p(415, 238)), { snapZoom: 1 });
+  assert.deepEqual(move.cornerSnap.guides, { x: 240 });
+  assert.deepEqual(move.cornerSnap.routePoints, [p(240, 415), p(50, 415)]);
+  assert.equal(move.cornerSnap.pointIndex, 0);
+});
+
 test("selected orthogonal hits win ties and Option cycling leaves other route types alone", () => {
   const entries = ["b", "a", "c"].map(id => ({ payload: { wire: { id, routeStyle: "orthogonal" } } }));
   const scene = { selectedWireIds: new Set(["b"]), wireIndex: { queryRect: () => entries },

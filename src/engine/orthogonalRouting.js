@@ -2,6 +2,10 @@ export const ORTHOGONAL_WIRE_SPACING = 15;
 export const ORTHOGONAL_EXIT_OFFSET = 33;
 export const ORTHOGONAL_WIRE_SNAP_STEPS = [10, 15, 20, 25, 30];
 
+function orthogonalSnapTolerance(zoom) {
+  return 6 / Math.max(0.05, Number(zoom) || 1);
+}
+
 function routeCoord(value) {
   return Math.round(Number(value) || 0);
 }
@@ -660,29 +664,73 @@ export class OrthogonalRouteModel {
     };
   }
 
-  moveCorner(pointIndex, nextPoint) {
+  moveCorner(pointIndex, nextPoint, { snapZoom = null } = {}) {
     const corner = this.corners[pointIndex];
-    if (corner && this.fromDirection && this.toDirection) {
-      nextPoint = { ...nextPoint };
-      for (const axis of ["x", "y"]) {
-        const span = axis === "x" ? "v" : "h";
-        nextPoint[axis] = this.constrainSocketRuns(axis, corner.point[axis], nextPoint[axis],
-          pointIndex === 0 || pointIndex === 1 && corner.previousOrientation === span,
-          pointIndex === this.corners.length - 1 || pointIndex === this.corners.length - 2 && corner.nextOrientation === span).value;
+    const routePoints = this.editableRoutePoints();
+    const move = desired => {
+      if (corner && this.fromDirection && this.toDirection) {
+        desired = { ...desired };
+        for (const axis of ["x", "y"]) {
+          const span = axis === "x" ? "v" : "h";
+          desired[axis] = this.constrainSocketRuns(axis, corner.point[axis], desired[axis],
+            pointIndex === 0 || pointIndex === 1 && corner.previousOrientation === span,
+            pointIndex === this.corners.length - 1 || pointIndex === this.corners.length - 2 && corner.nextOrientation === span).value;
+        }
       }
+      const moved = moveOrthogonalCornerPoints({ routePoints, pointIndex, nextPoint: desired,
+        from: this.from, to: this.to, keepIds: this.storedPoints !== null });
+      if (this.storedPoints) moved.routePoints = preserveStoredRoutePoints(moved.routePoints, this.storedPoints);
+      return moved;
+    };
+    return (corner && snapZoom != null && this.fromDirection && this.toDirection
+      ? this.snapCornerToLocalRun(corner.fullIndex, nextPoint, orthogonalSnapTolerance(snapZoom), move)
+      : null) || move(nextPoint);
+  }
+
+  snapCornerToLocalRun(index, desired, tolerance, move) {
+    const full = this.fullPoints, cursor = full[index];
+    let best = null, bestDistance = tolerance;
+    for (const step of [1, -1]) {
+      const neighbor = full[index + step], join = full[index + 2 * step], end = full[index + 3 * step];
+      if (!end || !full[index - step]) continue;
+      const span = segmentOrientation(cursor, neighbor), jog = segmentOrientation(neighbor, join);
+      if (!span || !jog || jog === span || segmentOrientation(full[index - step], cursor) !== jog ||
+          segmentOrientation(join, end) !== span) continue;
+      const axis = span === "h" ? "x" : "y";
+      const cross = axis === "x" ? "y" : "x";
+      const distance = Math.abs(desired[cross] - join[cross]);
+      if (distance > bestDistance || best && distance === bestDistance) continue;
+
+      const moved = move({ ...desired, [cross]: join[cross] });
+      const preview = [this.from, ...moved.routePoints, this.to];
+      const cornerIndex = moved.pointIndex + 1;
+      const at = preview[cornerIndex];
+      const sign = Math.sign(end[axis] - join[axis]);
+      if (!at || routeCoord(at[cross]) !== join[cross] || (at[axis] - join[axis]) * sign < 0 ||
+          (end[axis] - at[axis]) * sign <= 0) continue;
+      const endIndex = index + 3 * step;
+      if (endIndex === 0 || endIndex === full.length - 1) {
+        const direction = endIndex === 0 ? this.fromDirection : this.toDirection;
+        if (!exitsOutward(end, at, direction, ORTHOGONAL_EXIT_OFFSET)) continue;
+      }
+
+      // Only remove the collapsed jog between this corner and its local target.
+      // A nonlocal crossing or another authored backtrack is not an edit target.
+      const merged = sameOrthogonalPoint(at, join);
+      if (cornerIndex !== index - (step < 0 ? merged ? 2 : 1 : 0)) continue;
+      const adjacent = preview[cornerIndex + step];
+      const continuation = preview[cornerIndex + step * (merged ? 1 : 2)];
+      if (!adjacent || !continuation || !sameOrthogonalPoint(continuation, end) ||
+          !merged && !sameOrthogonalPoint(adjacent, join)) continue;
+      const settled = moved.routePoints.slice();
+      if (!merged) settled.splice(moved.pointIndex + step, 1);
+      bestDistance = distance;
+      best = { ...moved, cornerSnap: {
+        routePoints: settled, pointIndex: moved.pointIndex - Number(!merged && step < 0),
+        guides: { [cross]: join[cross] }
+      } };
     }
-    const moved = moveOrthogonalCornerPoints({
-      routePoints: this.editableRoutePoints(),
-      pointIndex,
-      nextPoint,
-      from: this.from,
-      to: this.to,
-      keepIds: this.storedPoints !== null,
-    });
-    if (this.storedPoints) {
-      moved.routePoints = preserveStoredRoutePoints(moved.routePoints, this.storedPoints);
-    }
-    return moved;
+    return best;
   }
 
   constrainSocketRuns(axis, original, proposed, atFrom, atTo) {
@@ -794,7 +842,7 @@ export function snapOrthogonalSegmentFixed({
       after: nextFixed,
     };
   }
-  const threshold = 6 / Math.max(0.05, Number(zoom) || 1);
+  const threshold = orthogonalSnapTolerance(zoom);
   let best = null;
   const considerCandidate = ({ candidate, guides = null, spacing = 0, source = "segment", target = null }) => {
     const value = routeCoord(candidate);
@@ -1006,7 +1054,7 @@ function moveOrthogonalCornerPoints({ routePoints = [], pointIndex = 0, nextPoin
 }
 
 export function moveOrthogonalRoutePoint(options = {}) {
-  return createOrthogonalRouteModel(options).moveCorner(options.pointIndex, options.nextPoint);
+  return createOrthogonalRouteModel(options).moveCorner(options.pointIndex, options.nextPoint, { snapZoom: options.snapZoom });
 }
 
 export function orthogonalRouteDiagnostics({ routePoints = [], from, to } = {}) {

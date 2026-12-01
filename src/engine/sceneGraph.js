@@ -1660,6 +1660,7 @@ export class SceneGraph {
     refreshIndexes = true,
     sourceRoutePoints = null,
     sourcePointIndex = null,
+    snapZoom = null,
   } = {}) {
     const wire = this.getWire(wireId);
     const routePoints = Array.isArray(sourceRoutePoints) ? sourceRoutePoints : wire?.routePoints;
@@ -1669,14 +1670,16 @@ export class SceneGraph {
     const point = routePoints?.[editPointIndex];
     if (!point) return { moved: false, pointIndex };
     if (wire.routeStyle === "orthogonal" && !wire.multiCoreIdentity) {
+      const ordinary = this.isOrdinaryOrthogonalWire(wire);
       const moved = moveOrthogonalRoutePoint({
         // Corner movement is calculated from the immutable drag-start route.
         // Re-feeding the already-mutated live route changes point identity and
         // eventually produces the diagonal/ghost behavior seen in Iteration 37.
         routePoints,
-        preserveRoutePoints: this.isOrdinaryOrthogonalWire(wire),
-        fromDirection: this.isOrdinaryOrthogonalWire(wire) ? this.orthogonalSocketDirection(wire, "from") : null,
-        toDirection: this.isOrdinaryOrthogonalWire(wire) ? this.orthogonalSocketDirection(wire, "to") : null,
+        preserveRoutePoints: ordinary,
+        fromDirection: ordinary ? this.orthogonalSocketDirection(wire, "from") : null,
+        toDirection: ordinary ? this.orthogonalSocketDirection(wire, "to") : null,
+        snapZoom: ordinary ? snapZoom : null,
         pointIndex: editPointIndex,
         nextPoint: { x, y },
         from: this.endpointForWire(wire, "from"),
@@ -1689,7 +1692,7 @@ export class SceneGraph {
         this.selectedRoutePointKeys.delete(routePointKey(wireId, pointIndex));
         this.selectedRoutePointKeys.add(routePointKey(wireId, moved.pointIndex));
       }
-      return { moved: true, pointIndex: moved.pointIndex };
+      return { moved: true, pointIndex: moved.pointIndex, ...(moved.cornerSnap ? { cornerSnap: moved.cornerSnap } : {}) };
     }
     // Bezier/custom drags use the immutable drag-start points as their source.
     // Never mutate that snapshot: it is also the undo "before" state. Replace

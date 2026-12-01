@@ -2954,11 +2954,13 @@ class ProductionEngineBridge {
           refreshIndexes: false,
           sourceRoutePoints: this.routePointDrag.beforePoints,
           sourcePointIndex: this.routePointDrag.sourcePointIndex,
+          snapZoom: this.objectSnappingEnabled() ? this.camera.zoom : null,
         }
       );
       if (moved?.moved) {
         this.routePointDrag.moved = true;
         this.routePointDrag.pointIndex = moved.pointIndex;
+        this.routePointDrag.cornerSnap = moved.cornerSnap;
       }
       const dirtyStats = this.renderer.updateDirty(this.scene, {
         wireIds: [this.routePointDrag.wireId],
@@ -3223,8 +3225,12 @@ class ProductionEngineBridge {
     }
     if (this.routePointDrag) {
       const commitStart = performance.now();
-      const { wireId, sourcePointIndex, beforePoints, beforeRouteState, moved, toggleSelectionOnClick } = this.routePointDrag;
+      const { wireId, sourcePointIndex, beforePoints, beforeRouteState, moved, toggleSelectionOnClick, cornerSnap } = this.routePointDrag;
       const wire = this.scene.getWire(wireId);
+      if (moved && wire && cornerSnap) {
+        wire.routePoints = cornerSnap.routePoints;
+        this.scene.selectRoutePointOnly(wireId, cornerSnap.pointIndex);
+      }
       const unchanged = moved && this.scene.isOrdinaryOrthogonalWire?.(wire) &&
         sameOrthogonalRouteGeometry(this.scene.wirePoints({ ...wire, routePoints: beforePoints }), this.scene.wirePoints(wire));
       if (toggleSelectionOnClick) {
@@ -6149,7 +6155,7 @@ class ProductionEngineBridge {
           : null,
       snapGuides: this.jumpPlacement?.guides || this.dragSession?.snapGuides
         || this.loomHeadDrag?.lastSnap?.guides || this.loomPortalPlacement?.guides || this.loomCreate?.guides
-        || this.wireSegmentDrag?.lastSnap?.guides || null,
+        || this.routePointDrag?.cornerSnap?.guides || this.wireSegmentDrag?.lastSnap?.guides || null,
       snapDebugVisual: this.snapDebugVisualState(),
       hoverScreenPoint: this.hoverState.screenPoint,
       selectedConnectors: this.scene.selectedConnectorKeys,

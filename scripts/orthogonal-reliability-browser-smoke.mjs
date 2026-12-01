@@ -179,6 +179,36 @@ try {
   assert.deepEqual((await read("cable-1")).raw, overlapping.raw);
   assert.deepEqual((await read("cable-1")).path, overlapping.path);
   console.log("PASS: short runs and coincident routes leave the other cable unchanged");
+
+  for (const zoom of [.3, 1, 1.6]) {
+    project = fixture();
+    const corner = p(460, 275);
+    authored(project.connections[0], [p(460, 170), corner, p(425, 275), p(425, 330)]);
+    await load(project, zoom);
+    await snapping(true);
+    await page.mouse.click(...await screen(p(360, 170)));
+    const original = await read();
+    const live = await drag(corner, p(510, 330 - 3 / zoom), read);
+    const bendX = live.path.at(-3).x;
+    assert.deepEqual(live.path.slice(1, -1), [p(bendX, 170), p(bendX, 330), p(425, 330)],
+      "the corner snaps to the same wire's lower run before release");
+    assert.deepEqual(live.raw, original.raw, "the preview must not commit early");
+    const committed = await read();
+    assert.deepEqual(committed.path, [original.path[0], p(bendX, 170), p(bendX, 330), original.path.at(-1)]);
+    assert.equal(committed.history, original.history + 1);
+    await page.locator("#undoAction").click();
+    assert.deepEqual((await read()).raw, original.raw);
+    await page.locator("#redoAction").click();
+    assert.deepEqual((await read()).raw, committed.raw);
+    if (zoom === 1) {
+      const saved = page.waitForEvent("download");
+      await page.locator("#saveProjectAs").click();
+      await load(await readFile(await (await saved).path()), zoom);
+      assert.deepEqual((await read()).raw, committed.raw);
+      assert.deepEqual((await read()).path, committed.path);
+    }
+  }
+  console.log("PASS: local corner snap and spur removal, Undo/Redo, and exact save/reopen at 30%, 100%, and 160% zoom");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
