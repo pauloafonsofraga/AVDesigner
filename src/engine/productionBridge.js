@@ -3305,7 +3305,7 @@ class ProductionEngineBridge {
     if (this.wireCreate?.gatewayHover && !this.wireCreate.loomId) {
       if (this.wireCreate.rewire) delete this.wireCreate.rewire.pointerId;
       this.enterWireLoomGateway(this.wireCreate.gatewayHover);
-    } else if (this.wireCreate) this.completeWireCreate();
+    } else if (this.wireCreate) this.completeWireCreate({ spaceOnRelease: event.button === 0 });
     if (this.marqueeState) this.completeMarquee();
     if (this.pendingDrag) {
       this.pendingDrag = null;
@@ -4407,14 +4407,15 @@ class ProductionEngineBridge {
   beginWireCreate(connectorHit, worldPoint, options = {}) {
     this.clearJumpMoveArm("wire-create-start", { updateHud: false });
     const routeStyle = this.currentWireRouteMode();
-    const direction = routeStyle === "orthogonal" && options.progressivePointer != null
+    const manual = this.currentWirePlacementMode?.() === "manual" && !options.multiLedSources?.length;
+    const direction = manual && routeStyle === "orthogonal" && options.progressivePointer != null
       ? this.progressiveWireSocket(connectorHit, "from") : null;
     this.wireCreate = {
       from: connectorHit,
       pointerWorld: { ...worldPoint },
       target: null,
       compatibility: null,
-      manual: this.currentWirePlacementMode?.() === "manual" && !options.multiLedSources?.length,
+      manual,
       routeStyle,
       ...(direction ? { progressive: { direction, pointerId: options.progressivePointer, active: false } } : {}),
       routePoints: [],
@@ -4939,7 +4940,7 @@ class ProductionEngineBridge {
       routeStyle: state.routeStyle,
       routePoints: normalizeRoutePointsForBridge(state.routePoints)
     };
-    if (this.currentWireRouteMode() !== "orthogonal") {
+    if ((state?.routeStyle || this.currentWireRouteMode()) !== "orthogonal") {
       return { routeStyle: "bezier", routePoints: [] };
     }
     return {
@@ -4951,7 +4952,7 @@ class ProductionEngineBridge {
     };
   }
 
-  ordinaryWireCreationRoute(state, compatibility) {
+  ordinaryWireCreationRoute(state, compatibility, { spaceOnRelease = false } = {}) {
     if (state?.progressive?.active || state?.progressive && !state.target && !state.gatewayHover && !state.loomId) {
       return this.progressiveWireRoute(state, compatibility);
     }
@@ -4960,12 +4961,13 @@ class ProductionEngineBridge {
         compatibility?.cableAssembly || isIntegratedCableType(compatibility?.resolvedCableType)) return null;
     const targetPoint = state.target?.point || state.pointerWorld;
     if (!targetPoint) return null;
-    const wire = { ...wireEndpointPayloadForHit(state.from, "from"), ...wireEndpointPayloadForHit(state.target, "to") };
+    const wire = { ...wireEndpointPayloadForHit(state.from, "from"), ...wireEndpointPayloadForHit(state.target, "to"), routeStyle: "orthogonal" };
     return this.scene.ordinaryOrthogonalCreation(wire, targetPoint,
-      this.wireRouteForEndpoints(state.from.point, targetPoint, state).routePoints);
+      this.wireRouteForEndpoints(state.from.point, targetPoint, state).routePoints,
+      { auto: !state.manual, spaceOnRelease: spaceOnRelease && compatibility?.valid });
   }
 
-  completeWireCreate() {
+  completeWireCreate({ spaceOnRelease = false } = {}) {
     if (this.wireCreate?.rewire) {
       this.completeWireRewire();
       return;
@@ -4980,7 +4982,7 @@ class ProductionEngineBridge {
     const source = state?.from;
     const target = state?.target;
     const compatibility = source && target ? this.currentWireCompatibility() : null;
-    const creationRoute = source && target ? this.ordinaryWireCreationRoute?.(state, compatibility) : null;
+    const creationRoute = source && target ? this.ordinaryWireCreationRoute?.(state, compatibility, { spaceOnRelease }) : null;
     if (state?.progressive?.active && (!compatibility?.valid || !creationRoute?.canComplete)) {
       this.hud?.setMetric("wire target", compatibility?.reason || creationRoute?.targetError || "");
       this.updateInteractionHud("wire-create rejected");

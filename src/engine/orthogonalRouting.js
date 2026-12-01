@@ -1,6 +1,9 @@
 export const ORTHOGONAL_WIRE_SPACING = 15;
 export const ORTHOGONAL_EXIT_OFFSET = 33;
 export const ORTHOGONAL_WIRE_SNAP_STEPS = [10, 15, 20, 25, 30];
+const AUTO_LANE_SPACING = 30;
+const AUTO_OVERLAP_TOLERANCE = 1;
+const AUTO_MAX_LANE_STEPS = 32;
 
 function orthogonalSnapTolerance(zoom) {
   return 6 / Math.max(0.05, Number(zoom) || 1);
@@ -428,6 +431,93 @@ function crossesBody(a, b, rect) {
     rangesOverlap(Math.min(a.y, b.y), Math.max(a.y, b.y), rect.y, rect.y + rect.height);
   return a.y > rect.y && a.y < rect.y + rect.height &&
     rangesOverlap(Math.min(a.x, b.x), Math.max(a.x, b.x), rect.x, rect.x + rect.width);
+}
+
+export function exactOrthogonalPath(points) {
+  const path = [];
+  for (const point of points) {
+    const last = path.at(-1);
+    if (!last || point.x === last.x || point.y === last.y) {
+      if (!last || point.x !== last.x || point.y !== last.y) path.push(point);
+    } else return null;
+  }
+  return path.length >= 2 ? path : null;
+}
+
+export function automaticMidpointRoute({ from, to, fromDirection, toDirection, bodies = [], midX }, laneX = midX) {
+  if (!fromDirection?.x || !toDirection?.x || !Number.isFinite(laneX)) return null;
+  const interior = from.y === to.y ? [] : [{ x: laneX, y: from.y }, { x: laneX, y: to.y }];
+  const path = [from, ...interior, to];
+  const reach = interior.length ? ORTHOGONAL_EXIT_OFFSET : 0;
+  const fromRun = (path[1].x - from.x) * fromDirection.x;
+  const toRun = (path.at(-2).x - to.x) * toDirection.x;
+  if (fromRun <= 0 || toRun <= 0 || fromRun < reach || toRun < reach ||
+      path.slice(1).some((point, i) => bodies.some(rect => crossesBody(path[i], point, rect)))) return null;
+  return { from, to, routeStyle: "orthogonal", routePoints: interior };
+}
+
+function laneSegment(a, b) {
+  if (a.y === b.y && a.x !== b.x) return { axis: "h", fixed: a.y, min: Math.min(a.x, b.x), max: Math.max(a.x, b.x) };
+  if (a.x === b.x && a.y !== b.y) return { axis: "v", fixed: a.x, min: Math.min(a.y, b.y), max: Math.max(a.y, b.y) };
+  return null;
+}
+
+function laneSegments(points) {
+  return points.slice(1).map((point, i) => laneSegment(points[i], point)).filter(Boolean);
+}
+
+function lanesOverlap(a, b) {
+  return a && b && a.axis === b.axis && Math.abs(a.fixed - b.fixed) <= AUTO_OVERLAP_TOLERANCE &&
+    Math.min(a.max, b.max) - Math.max(a.min, b.min) > AUTO_OVERLAP_TOLERANCE;
+}
+
+// A horizontal conflict belongs to a shared socket's approach, not to a
+// horizontal segment elsewhere on a cable that happens to touch that device.
+function horizontalConflict(leg, segments) {
+  if (segments[0]?.axis !== "h") return null;
+  let overlaps = false;
+  for (const segment of segments) {
+    if (segment.axis === "v") return overlaps ? segment.fixed : null;
+    if (lanesOverlap(leg, segment)) overlaps = true;
+  }
+  return null;
+}
+
+export function spaceAutomaticOrthogonalRoute(options, midpoint, existingRoutes) {
+  if (midpoint.routePoints.length !== 2) return midpoint;
+  const [head, vertical, tail] = laneSegments([midpoint.from, ...midpoint.routePoints, midpoint.to]);
+  const { fromDeviceId, toDeviceId } = options;
+  const horizontalHits = [], verticalHits = [], verticalLanes = [];
+  for (const existing of existingRoutes) {
+    const segments = laneSegments(existing.points);
+    const lanes = segments.filter(segment => segment.axis === "v");
+    verticalLanes.push(...lanes);
+    const startsAtSource = existing.fromDeviceId === fromDeviceId;
+    const endsAtSource = existing.toDeviceId === fromDeviceId;
+    const startsAtTarget = existing.fromDeviceId === toDeviceId;
+    const endsAtTarget = existing.toDeviceId === toDeviceId;
+    if (!startsAtSource && !endsAtSource && !startsAtTarget && !endsAtTarget) continue;
+    for (const lane of lanes) if (lanesOverlap(vertical, lane)) verticalHits.push(lane.fixed);
+    const reversed = [...segments].reverse();
+    for (const [related, leg, runs] of [
+      [startsAtSource, head, segments], [endsAtSource, head, reversed],
+      [startsAtTarget, tail, segments], [endsAtTarget, tail, reversed]
+    ]) {
+      const x = related ? horizontalConflict(leg, runs) : null;
+      if (x != null) horizontalHits.push(x);
+    }
+  }
+  if (Boolean(horizontalHits.length) === Boolean(verticalHits.length)) return midpoint;
+  const direction = horizontalHits.length ? -1 : 1;
+  const conflicts = horizontalHits.length ? horizontalHits : verticalHits;
+  const start = conflicts.sort((a, b) => Math.abs(a - vertical.fixed) - Math.abs(b - vertical.fixed) || direction * (b - a))[0];
+  for (let step = 1; step <= AUTO_MAX_LANE_STEPS; step += 1) {
+    const lane = start + direction * step * AUTO_LANE_SPACING;
+    const route = automaticMidpointRoute(options, lane);
+    if (!route) return midpoint;
+    if (!verticalLanes.some(other => lanesOverlap({ ...vertical, fixed: lane }, other))) return route;
+  }
+  return midpoint;
 }
 
 const DRAW_LEG_TOLERANCE_PX = 7;

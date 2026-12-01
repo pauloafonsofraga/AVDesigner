@@ -123,7 +123,7 @@ try {
       const normal = await preview();
       const anchor = normal[0], destination = normal.at(-1);
       if (layout === "left to right") {
-        assert.deepEqual(normal, [anchor, p(537, anchor.y), p(537, destination.y), destination], "baseline shape");
+        assert.deepEqual(normal, [anchor, p(520, anchor.y), p(520, destination.y), destination], "midpoint shape");
       }
       orthogonal(normal);
       assert.ok((normal[1].x - anchor.x) * outward >= 33);

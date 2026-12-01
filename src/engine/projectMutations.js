@@ -1189,7 +1189,7 @@ function rawConnectionFromWire(scene, wire, id) {
     loom: wire.loom || "",
     fiberMode: wire.fiberMode || "",
     hideLabel: Boolean(wire.hideLabel),
-    ...routeFieldsFromWire(wire)
+    ...routeFieldsFromWire(wire, !wire.manualRoute && scene.isOrdinaryOrthogonalWire?.(wire))
   };
   const signalIndex = Number(wire.signalIndex) || 0;
   if (signalIndex > 0) connection.signalIndex = signalIndex;
@@ -1206,10 +1206,10 @@ function customColorForProjectWire(wire) {
   return wire?.color || "";
 }
 
-function routeFieldsFromWire(wire) {
+function routeFieldsFromWire(wire, preserveCoordinates = false) {
   const points = (wire.routePoints || []).map(point => ({
-    x: roundNumber(point.x),
-    y: roundNumber(point.y)
+    x: preserveCoordinates ? point.x : roundNumber(point.x),
+    y: preserveCoordinates ? point.y : roundNumber(point.y)
   }));
   return wire.routeStyle === "orthogonal" && !wire.manualRoute
     ? { routeStyle: "orthogonal", orthogonalRoutePoints: points }

@@ -26,6 +26,7 @@ try {
   await page.addInitScript(() => { window.showSaveFilePicker = undefined; });
   await page.goto(base.href);
   await page.waitForFunction(() => typeof activeEngineBridge === "function" && activeEngineBridge()?.ready && localUserSettingsLoaded);
+  await page.locator("#wirePlacementSelect").selectOption("manual");
   const load = async (project, zoom = 1) => {
     const buffer = Buffer.isBuffer(project) ? project : Buffer.from(JSON.stringify(project));
     await page.locator("#fileInput").setInputFiles({ name: "progressive.avd", mimeType: "application/json", buffer });

@@ -1,0 +1,85 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { automaticMidpointRoute, spaceAutomaticOrthogonalRoute } from "../src/engine/orthogonalRouting.js";
+import { buildEngineOutputScene } from "../src/engine/outputSceneSnapshot.js";
+import { normalizeAvDesignerProject } from "../src/engine/projectAdapter.js";
+import { SceneGraph } from "../src/engine/sceneGraph.js";
+import { createTopologyCommand, createTopologyReplayState, replayTopologyCommand } from "../src/engine/topologyCommandProtocol.js";
+import { cableTypeSelectionFixture } from "../fixtures/cable-type-selection.mjs";
+
+const p = (x, y) => ({ x, y });
+const right = p(1, 0), left = p(-1, 0);
+const connection = { from: p(80, 120), to: p(441, 245), fromDirection: right, toDirection: left,
+  midX: 260.5, fromDeviceId: "source", toDeviceId: "target" };
+const existing = (x, fromY, toY, fromDeviceId = "source", toDeviceId = "other", fromX = 80, toX = 441) => ({
+  fromDeviceId, toDeviceId, points: [p(fromX, fromY), p(x, fromY), p(x, toY), p(toX, toY)]
+});
+const space = (routes, options = connection) =>
+  spaceAutomaticOrthogonalRoute(options, automaticMidpointRoute(options), routes).routePoints;
+const expected = x => [p(x, 120), p(x, 245)];
+
+test("Auto midpoint uses the supplied exact anchor midpoint in either drawing direction", () => {
+  assert.deepEqual(automaticMidpointRoute(connection).routePoints, expected(260.5));
+  const reversed = { ...connection, from: connection.to, to: connection.from, fromDirection: left, toDirection: right };
+  assert.deepEqual(automaticMidpointRoute(reversed).routePoints, expected(260.5).reverse());
+  assert.equal(automaticMidpointRoute({ ...connection, fromDirection: left }), null);
+  assert.deepEqual(automaticMidpointRoute({ ...connection, to: p(441, 120) }).routePoints, []);
+});
+
+test("a shared horizontal lead chooses a left lane; a vertical overlap chooses a right lane", () => {
+  assert.deepEqual(space([existing(290, 120, 200)]), expected(260));
+  assert.deepEqual(space([existing(260.5, 110, 215)]), expected(290.5));
+  const reversed = { ...connection, from: connection.to, to: connection.from, fromDirection: left, toDirection: right,
+    fromDeviceId: "target", toDeviceId: "source" };
+  assert.deepEqual(space([existing(290, 120, 200)], reversed), expected(260).reverse());
+  assert.deepEqual(space([existing(260.5, 110, 215)], reversed), expected(290.5).reverse());
+});
+
+test("lane search skips occupied slots deterministically without editing existing routes", () => {
+  const routes = [existing(260.5, 101, 202), existing(290.5, 99, 202), existing(320.5, 107, 202, "alien", "elsewhere")];
+  const before = structuredClone(routes);
+  assert.deepEqual(space(routes), expected(350.5));
+  assert.deepEqual(space([...routes].reverse()), expected(350.5));
+  assert.deepEqual(routes, before);
+  assert.deepEqual(space([existing(290.5, 120, 201), existing(260.5, 99, 200, "alien")]), expected(230.5));
+});
+
+test("unrelated overlaps, simple crossings, endpoint contact and ambiguous overlaps leave the midpoint", () => {
+  for (const routes of [
+    [existing(260.5, 108, 209, "alien")],
+    [existing(300, 140, 200)],
+    [existing(260.5, 65, 120, "other", "target")],
+    [existing(260.5, 120, 245, "source", "target")],
+    [existing(260.5, 110, 215), existing(290, 120, 200)]
+  ]) assert.deepEqual(space(routes), expected(260.5));
+});
+
+test("a lane that cannot clear the socket or that crosses its device body is not forced", () => {
+  const near = { ...connection, to: p(340, 245), midX: 210 };
+  assert.deepEqual(space([existing(280, 120, 202)], { ...connection, from: p(242, 120), midX: 341.5 }),
+    expected(341.5));
+  const tight = { ...near, from: p(260, 120), midX: 300 };
+  assert.deepEqual(space([existing(300, 108, 209)], tight), expected(300));
+  assert.equal(automaticMidpointRoute({ ...connection, bodies: [{ x: 249, y: 130, width: 25, height: 50 }] }), null);
+});
+
+test("persisted fractional Auto lane is the same in the scene, export snapshot and collaboration replay", async () => {
+  const project = cableTypeSelectionFixture();
+  const [wire] = project.connections;
+  project.wireMode = "orthogonal";
+  project.devices[1].x = 781;
+  project.devices[1].y = 160;
+  project.connections = [];
+  const after = { ...project, connections: [{ ...wire, routeStyle: "orthogonal", routeAutomatic: true,
+    orthogonalRoutePoints: [p(550.5, 170), p(550.5, 330)] }] };
+  const replayState = createTopologyReplayState("auto-orthogonal");
+  const command = await createTopologyCommand(project, after, { state: replayState, intent: "create wire" });
+  const { project: replayed } = await replayTopologyCommand(project, command, replayState);
+  assert.deepEqual(replayed.connections, after.connections);
+  const reopened = JSON.parse(JSON.stringify(replayed));
+  const scene = new SceneGraph();
+  scene.setData(normalizeAvDesignerProject(reopened));
+  const expectedPath = [p(266, 170), ...after.connections[0].orthogonalRoutePoints, p(775, 330)];
+  assert.deepEqual(scene.wireRenderPolyline(scene.getWire(wire.id)), expectedPath);
+  assert.deepEqual(buildEngineOutputScene(reopened).wires[0].polyline, expectedPath);
+});

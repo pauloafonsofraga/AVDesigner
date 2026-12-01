@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { cableTypeSelectionFixture } from "../fixtures/cable-type-selection.mjs";
+
+const { chromium } = createRequire(import.meta.url)(process.env.AVDESIGNER_PLAYWRIGHT_PATH || "playwright");
+const base = new URL(process.env.AVDESIGNER_BASE_URL || "http://127.0.0.1:8960");
+assert.ok(["127.0.0.1", "localhost"].includes(base.hostname));
+const browser = await chromium.launch({ headless: true, executablePath: process.env.AVDESIGNER_CHROME_PATH ||
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+const p = (x, y) => ({ x, y });
+const fixture = (x = 781) => {
+  const project = cableTypeSelectionFixture();
+  project.wireMode = "orthogonal";
+  Object.assign(project.devices[1], { x, y: 160 });
+  project.connections = [];
+  return project;
+};
+
+try {
+  const ctx = await browser.newContext({ viewport: { width: 2080, height: 1180 }, acceptDownloads: true });
+  await ctx.route("**/*", route => new URL(route.request().url()).origin === base.origin &&
+    route.request().method() === "GET" ? route.continue() : route.abort());
+  await ctx.route("**/account-config.json", route => route.fulfill({ json: { configured: false } }));
+  const page = await ctx.newPage(), errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("dialog", dialog => dialog.accept());
+  await page.addInitScript(() => { window.showSaveFilePicker = undefined; });
+  await page.goto(base.href);
+  await page.waitForFunction(() => typeof activeEngineBridge === "function" && activeEngineBridge()?.ready && localUserSettingsLoaded);
+  const load = async project => {
+    const buffer = Buffer.isBuffer(project) ? project : Buffer.from(JSON.stringify(project));
+    await page.locator("#fileInput").setInputFiles({ name: "auto-routing.avd", mimeType: "application/json", buffer });
+    await page.waitForFunction(() => activeEngineBridge()?.ready);
+    await page.evaluate(() => activeEngineBridge().centerCameraAtWorldPoint({ x: 560, y: 400 }, "auto-routing-smoke", { zoom: 1 }));
+  };
+  const screen = point => page.evaluate(point => {
+    const b = activeEngineBridge(), rect = b.canvas.getBoundingClientRect(), s = b.worldToScreenPoint(point);
+    return [rect.x + s.x, rect.y + s.y];
+  }, point);
+  const port = (deviceId, index) => page.evaluate(([deviceId, index]) => {
+    const { scene } = activeEngineBridge();
+    return scene.connectorWorldPoint(scene.getDevice(deviceId), scene.getConnector(deviceId, "port-" + index));
+  }, [deviceId, index]);
+  const move = async point => page.mouse.move(...await screen(point), { steps: 8 });
+  const read = () => page.evaluate(() => {
+    const b = activeEngineBridge(), wire = b.interactionRenderState().tempWire;
+    return structuredClone({ raw: state.connections, paths: b.scene.wires.map(w => b.scene.wireRenderPolyline(w)),
+      preview: wire && [wire.from, ...wire.routePoints, wire.to], history: b.commandIndex,
+      progressive: Boolean(b.wireCreate?.progressive) });
+  });
+  const drag = async (start, end) => {
+    await move(start);
+    await page.mouse.down();
+    await move(end);
+    const before = await read();
+    await page.mouse.up();
+    return { before, after: await read() };
+  };
+  const lane = path => {
+    assert.equal(path.length, 4);
+    assert.equal(path[1].x, path[2].x);
+    assert.equal(path[0].y, path[1].y);
+    assert.equal(path[2].y, path[3].y);
+    return path[1].x;
+  };
+
+  await load(fixture());
+  assert.equal(await page.locator("#wirePlacementSelect").inputValue(), "auto");
+  const empty = await drag(await port("source", 0), p(400, 225));
+  assert.equal(empty.before.progressive, false);
+  assert.equal(empty.after.preview, null, "release away from a connector cancels Auto");
+  assert.equal(empty.after.raw.length, 0);
+  let committed;
+  for (const [index, expectedLane] of [520.5, 550.5, 580.5].entries()) {
+    const source = await port("source", index), sink = await port("sink", index);
+    const previous = await read();
+    const { before, after } = await drag(index === 1 ? sink : source, index === 1 ? source : sink);
+    assert.equal(lane(before.preview), (source.x + sink.x) / 2);
+    assert.deepEqual(before.raw, previous.raw, "spacing runs only at release");
+    assert.equal(lane(after.paths.at(-1)), expectedLane);
+    assert.deepEqual(after.raw.slice(0, -1), previous.raw);
+    assert.equal(after.history, previous.history + 1);
+    assert.equal(after.raw.at(-1).manualRoute, false);
+    assert.equal(after.raw.at(-1).orthogonalRoutePoints[0].x, expectedLane);
+    committed = after;
+  }
+  await page.locator("#undoAction").click();
+  assert.equal((await read()).raw.length, 2);
+  await page.locator("#redoAction").click();
+  assert.deepEqual((await read()).paths, committed.paths);
+  const save = page.waitForEvent("download");
+  await page.locator("#saveProjectAs").click();
+  await load(await readFile(await (await save).path()));
+  assert.deepEqual((await read()).paths, committed.paths);
+  assert.deepEqual((await read()).raw.map(w => w.orthogonalRoutePoints), committed.raw.map(w => w.orthogonalRoutePoints));
+  const savedProject = (await read()).raw;
+  const payload = await page.evaluate(async () => {
+    await ensureEngineOutputSceneModule();
+    return buildCanonicalOutputSnapshot({ mode: "pdf-report", drawingDependency: "engine-svg" })
+      .engineScene.wires.map(w => w.polyline);
+  });
+  assert.deepEqual(payload, committed.paths, "the PDF/HTML geometry input matches the Editor");
+  const html = page.waitForEvent("download");
+  await page.locator("#exportHtml").click();
+  const dir = await mkdtemp(join(tmpdir(), "wnx-auto-routing-"));
+  const offline = await browser.newContext({ offline: true });
+  try {
+    const path = join(dir, "routing.html");
+    await (await html).saveAs(path);
+    const viewer = await offline.newPage();
+    await viewer.goto(pathToFileURL(path).href);
+    await viewer.waitForFunction(() => typeof outputViewer !== "undefined" && outputViewer?.model);
+    assert.deepEqual(await viewer.evaluate(() => outputViewer.scene.wires.map(w => outputViewer.scene.wireRenderPolyline(w))), committed.paths);
+    await page.locator("#exportPdf").click();
+    const pdf = page.waitForEvent("download");
+    await page.locator("#confirmPdfExport").click();
+    assert.equal((await readFile(await (await pdf).path())).subarray(0, 5).toString(), "%PDF-");
+    assert.deepEqual((await read()).raw, savedProject);
+  } finally {
+    await offline.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+  console.log("PASS: midpoint, release-only right spacing, occupied lanes, reverse drag, Undo/Redo, .avd and exports");
+
+  const horizontal = fixture();
+  const connector = horizontal.devices[0].templateOverride.connectors[1];
+  Object.assign(connector, { y: 170, primaryAnchorId: "right", anchors: [{ id: "right", side: "right", x: 300, y: 170 }] });
+  horizontal.connections = [{ ...cableTypeSelectionFixture().connections[0], routeStyle: "orthogonal", manualRoute: true,
+    manualRouteStyle: "orthogonal", routePoints: [p(595, 170), p(595, 330)] }];
+  await load(horizontal);
+  const source = await port("source", 1), sink = await port("sink", 1);
+  assert.notDeepEqual(source, await port("source", 0));
+  const left = await drag(source, sink);
+  assert.equal(lane(left.before.preview), (source.x + sink.x) / 2);
+  assert.equal(lane(left.after.paths[1]), 565);
+  assert.deepEqual(left.after.raw[0], left.before.raw[0], "a manual cable is never moved to make space");
+  console.log("PASS: a shared horizontal lead adds a 30-unit left lane on release");
+
+  await load(fixture(356));
+  await drag(await port("source", 0), await port("sink", 0));
+  const tight = await drag(await port("source", 1), await port("sink", 1));
+  assert.equal(lane(tight.before.preview), 308);
+  assert.deepEqual(tight.after.paths[1], tight.before.preview, "unsafe spacing leaves the midpoint intact");
+  console.log("PASS: spacing may not shorten a connector stub below clearance");
+
+  const crossed = fixture();
+  const originalWire = cableTypeSelectionFixture().connections[0];
+  const authored = (wire, x, fromY, toY) => ({ ...wire, manualRoute: true, manualRouteStyle: "orthogonal",
+    routePoints: [p(x, fromY), p(x, toY)] });
+  crossed.connections = [authored(originalWire, 460, 170, 330)];
+  await load(crossed);
+  const crossing = await drag(await port("source", 1), await port("sink", 1));
+  assert.deepEqual(crossing.after.paths[1], crossing.before.preview, "a perpendicular crossing does not trigger spacing");
+
+  const unrelated = fixture();
+  unrelated.devices.push({ ...structuredClone(unrelated.devices[0]), instanceId: "elsewhere-source", x: -300, y: -27 },
+    { ...structuredClone(unrelated.devices[1]), instanceId: "elsewhere-sink", x: 1100, y: 156 });
+  unrelated.connections = [authored({ ...originalWire,
+    from: { ...originalWire.from, deviceId: "elsewhere-source" }, to: { ...originalWire.to, deviceId: "elsewhere-sink" }
+  }, 521, 143, 326)];
+  await load(unrelated);
+  const overlap = await drag(await port("source", 0), await port("sink", 0));
+  assert.equal(lane(overlap.after.paths[0]), 521);
+  assert.equal(lane(overlap.after.paths[1]), 520.5, "an overlapping cable on different devices cannot trigger spacing");
+
+  const manual = fixture();
+  manual.connections = [authored(originalWire, 520, 170, 330)];
+  await load(manual);
+  await page.locator("#wirePlacementSelect").selectOption("manual");
+  const draft = await drag(await port("source", 1), p(520, 245));
+  assert.equal(draft.before.progressive, true);
+  assert.equal(draft.after.raw.length, 1);
+  const dest = await port("sink", 1);
+  await move(dest);
+  const manualPreview = (await read()).preview;
+  await page.mouse.click(...await screen(dest));
+  const authoredResult = await read();
+  assert.equal(lane(authoredResult.paths[1]), 520);
+  assert.deepEqual(authoredResult.paths[1], manualPreview);
+  assert.equal(authoredResult.raw[1].manualRoute, true);
+  assert.deepEqual(authoredResult.raw[0], draft.before.raw[0]);
+  console.log("PASS: perpendicular crossings, unrelated overlaps and deliberately overlapping Manual routes stay untouched");
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

@@ -1,9 +1,11 @@
 import { resolveProjectorLens } from "./projectorModel.js";
-import {applyProjectLayers, layerEditable, layerSceneView} from './projectLayers.js';
+import {applyProjectLayers, layerEditable, layerSceneView, layerVisible} from './projectLayers.js';
 import { SpatialIndex } from "./spatialIndex.js";
 import {
+  automaticMidpointRoute,
   cleanOrthogonalRoutePoints,
   cleanEditedOrthogonalSegment,
+  exactOrthogonalPath,
   moveOrthogonalRouteSegment,
   moveOrthogonalRoutePoint,
   orthogonalRouteSegmentsForWire,
@@ -13,6 +15,7 @@ import {
   repairDirectedOrthogonalRoute,
   routePointsForMovedEndpoints,
   snapOrthogonalSegmentFixed,
+  spaceAutomaticOrthogonalRoute,
   shiftRoutePoints
 } from "./orthogonalRouting.js";
 import { wirePolylineFromPoints } from "./wirePath.js";
@@ -2096,13 +2099,29 @@ export class SceneGraph {
     return ORTHOGONAL_SOCKET_DIRECTIONS[anchor?.side || connector.side] || null;
   }
 
-  ordinaryOrthogonalCreation(wire, cursor, baseline) {
+  ordinaryOrthogonalCreation(wire, cursor, baseline, { auto = false, spaceOnRelease = false } = {}) {
     const fromDirection = this.orthogonalSocketDirection(wire, "from");
     const toDirection = wire.toDeviceId && this.orthogonalSocketDirection(wire, "to");
     if (!fromDirection || wire.toSurfaceId || wire.toDeviceId && !toDirection) return null;
     const from = this.endpointForWire(wire, "from");
     const to = toDirection ? this.endpointForWire(wire, "to") : cursor;
     const bodies = [this.getDevice(wire.fromDeviceId), this.getDevice(wire.toDeviceId)].filter(Boolean);
+    if (auto && toDirection && this.isOrdinaryOrthogonalWire(wire)) {
+      const fromAnchor = this.rawEndpointForWire(wire, "from"), toAnchor = this.rawEndpointForWire(wire, "to");
+      const options = { from, to, fromDirection, toDirection, bodies, fromDeviceId: wire.fromDeviceId,
+        toDeviceId: wire.toDeviceId, midX: (fromAnchor.x + toAnchor.x) / 2 };
+      const midpoint = automaticMidpointRoute(options);
+      if (midpoint) {
+        if (!spaceOnRelease || !midpoint.routePoints.length) return midpoint;
+        const area = inflateBounds(pointsBounds([from, to]), 1);
+        const neighbors = this.wireIndex.queryRect(area)
+          .map(item => item.payload?.wire)
+          .filter(existing => this.isOrdinaryOrthogonalWire(existing) && layerVisible(existing))
+          .map(existing => ({ fromDeviceId: existing.fromDeviceId, toDeviceId: existing.toDeviceId,
+            points: this.wireRenderPolyline(existing) }));
+        return spaceAutomaticOrthogonalRoute(options, midpoint, neighbors);
+      }
+    }
     return planOrthogonalCreation({ from, to, fromDirection, toDirection, bodies, baseline }) ||
       { from, to, routeStyle: "orthogonal", routePoints: [], blocked: true };
   }
@@ -2282,6 +2301,12 @@ export class SceneGraph {
         return orthogonalWirePoints({
           from, to, preserveRoutePoints: true, routePoints: this.repairOrdinaryWireEnds(wire, fromMoved, toMoved, { from, to })
         });
+      }
+      if (ordinary && wire.routeAutomatic) {
+        // Auto lane coordinates are authored once on creation. Keep any
+        // fractional midpoint as stored rather than regenerating the route.
+        const exact = exactOrthogonalPath([from, ...routePoints, to]);
+        if (exact) return exact;
       }
       return orthogonalWirePoints({
         from,
