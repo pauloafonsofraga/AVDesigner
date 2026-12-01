@@ -67,6 +67,10 @@ try {
     assert.equal(path[2].y, path[3].y);
     return path[1].x;
   };
+  const within = (value, a, b) => value > Math.min(a, b) && value < Math.max(a, b);
+  const verticalCrossesLeads = (vertical, leads) =>
+    [[leads[0], leads[1]], [leads[2], leads[3]]].some(([a, b]) =>
+      within(vertical[1].x, a.x, b.x) && within(a.y, vertical[1].y, vertical[2].y));
 
   await load(fixture());
   assert.equal(await page.locator("#wirePlacementSelect").inputValue(), "auto");
@@ -75,18 +79,30 @@ try {
   assert.equal(empty.after.preview, null, "release away from a connector cancels Auto");
   assert.equal(empty.after.raw.length, 0);
   let committed;
-  for (const [index, expectedLane] of [520.5, 550.5, 580.5].entries()) {
-    const source = await port("source", index), sink = await port("sink", index);
-    const previous = await read();
-    const { before, after } = await drag(index === 1 ? sink : source, index === 1 ? source : sink);
-    assert.equal(lane(before.preview), (source.x + sink.x) / 2);
-    assert.deepEqual(before.raw, previous.raw, "spacing runs only at release");
-    assert.equal(lane(after.paths.at(-1)), expectedLane);
-    assert.deepEqual(after.raw.slice(0, -1), previous.raw);
-    assert.equal(after.history, previous.history + 1);
-    assert.equal(after.raw.at(-1).manualRoute, false);
-    assert.equal(after.raw.at(-1).orthogonalRoutePoints[0].x, expectedLane);
-    committed = after;
+  for (const [label, order, lanes] of [
+    ["top-first", [0, 1, 2], [520.5, 490.5, 460.5]],
+    ["bottom-first", [2, 1, 0], [520.5, 550.5, 580.5]],
+    ["middle-first", [1, 0, 2], [520.5, 550.5, 490.5]]
+  ]) {
+    await load(fixture());
+    for (const [step, index] of order.entries()) {
+      const source = await port("source", index), sink = await port("sink", index);
+      const previous = await read();
+      const { before, after } = await drag(index === 1 ? sink : source, index === 1 ? source : sink);
+      assert.equal(lane(before.preview), (source.x + sink.x) / 2);
+      assert.deepEqual(before.raw, previous.raw, "spacing runs only at release");
+      const path = after.paths.at(-1);
+      assert.equal(lane(path), lanes[step], `${label}, port ${index + 1}`);
+      assert.deepEqual(after.raw.slice(0, -1), previous.raw);
+      assert.deepEqual(after.paths.slice(0, -1), previous.paths);
+      assert.ok(previous.paths.every(prior => !verticalCrossesLeads(path, prior) && !verticalCrossesLeads(prior, path)),
+        `${label}: the new wire does not cross either lead of an earlier wire`);
+      assert.equal(after.history, previous.history + 1);
+      assert.equal(after.raw.at(-1).manualRoute, false);
+      assert.equal(after.raw.at(-1).orthogonalRoutePoints[0].x, lanes[step]);
+      committed = after;
+    }
+    console.log(`PASS: ${label} with midpoint preview, no crossings and unchanged existing paths`);
   }
   await page.locator("#undoAction").click();
   assert.equal((await read()).raw.length, 2);
@@ -124,7 +140,7 @@ try {
     await offline.close();
     await rm(dir, { recursive: true, force: true });
   }
-  console.log("PASS: midpoint, release-only right spacing, occupied lanes, reverse drag, Undo/Redo, .avd and exports");
+  console.log("PASS: reverse drag, Undo/Redo, .avd and exports");
 
   const horizontal = fixture();
   const connector = horizontal.devices[0].templateOverride.connectors[1];

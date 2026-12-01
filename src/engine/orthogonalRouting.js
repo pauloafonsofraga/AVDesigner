@@ -471,6 +471,12 @@ function lanesOverlap(a, b) {
     Math.min(a.max, b.max) - Math.max(a.min, b.min) > AUTO_OVERLAP_TOLERANCE;
 }
 
+function lanesCross(a, b) {
+  if (a.axis === b.axis) return false;
+  // Endpoint contact (including at a bend) is not an interior crossing.
+  return a.fixed > b.min && a.fixed < b.max && b.fixed > a.min && b.fixed < a.max;
+}
+
 // A horizontal conflict belongs to a shared socket's approach, not to a
 // horizontal segment elsewhere on a cable that happens to touch that device.
 function horizontalConflict(leg, segments) {
@@ -487,9 +493,10 @@ export function spaceAutomaticOrthogonalRoute(options, midpoint, existingRoutes)
   if (midpoint.routePoints.length !== 2) return midpoint;
   const [head, vertical, tail] = laneSegments([midpoint.from, ...midpoint.routePoints, midpoint.to]);
   const { fromDeviceId, toDeviceId } = options;
-  const horizontalHits = [], verticalHits = [], verticalLanes = [];
+  const horizontalHits = [], verticalHits = [], verticalLanes = [], nearbySegments = [];
   for (const existing of existingRoutes) {
     const segments = laneSegments(existing.points);
+    nearbySegments.push(...segments);
     const lanes = segments.filter(segment => segment.axis === "v");
     verticalLanes.push(...lanes);
     const startsAtSource = existing.fromDeviceId === fromDeviceId;
@@ -508,16 +515,28 @@ export function spaceAutomaticOrthogonalRoute(options, midpoint, existingRoutes)
     }
   }
   if (Boolean(horizontalHits.length) === Boolean(verticalHits.length)) return midpoint;
-  const direction = horizontalHits.length ? -1 : 1;
+  const preferredDirection = horizontalHits.length ? -1 : 1;
   const conflicts = horizontalHits.length ? horizontalHits : verticalHits;
-  const start = conflicts.sort((a, b) => Math.abs(a - vertical.fixed) - Math.abs(b - vertical.fixed) || direction * (b - a))[0];
+  const start = conflicts.sort((a, b) =>
+    Math.abs(a - vertical.fixed) - Math.abs(b - vertical.fixed) || preferredDirection * (b - a))[0];
+  let bestRoute = midpoint, bestCrossings = Infinity;
   for (let step = 1; step <= AUTO_MAX_LANE_STEPS; step += 1) {
-    const lane = start + direction * step * AUTO_LANE_SPACING;
-    const route = automaticMidpointRoute(options, lane);
-    if (!route) return midpoint;
-    if (!verticalLanes.some(other => lanesOverlap({ ...vertical, fixed: lane }, other))) return route;
+    for (const side of [preferredDirection, -preferredDirection]) {
+      const lane = start + side * step * AUTO_LANE_SPACING;
+      const route = automaticMidpointRoute(options, lane);
+      if (!route || verticalLanes.some(other => lanesOverlap({ ...vertical, fixed: lane }, other))) continue;
+      let crossings = 0;
+      for (const segment of laneSegments([route.from, ...route.routePoints, route.to])) {
+        for (const other of nearbySegments) if (lanesCross(segment, other)) crossings += 1;
+      }
+      if (crossings === 0) return route;
+      if (crossings < bestCrossings) {
+        bestRoute = route;
+        bestCrossings = crossings;
+      }
+    }
   }
-  return midpoint;
+  return bestRoute;
 }
 
 const DRAW_LEG_TOLERANCE_PX = 7;

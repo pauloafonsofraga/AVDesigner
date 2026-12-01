@@ -26,22 +26,28 @@ test("Auto midpoint uses the supplied exact anchor midpoint in either drawing di
   assert.deepEqual(automaticMidpointRoute({ ...connection, to: p(441, 120) }).routePoints, []);
 });
 
-test("a shared horizontal lead chooses a left lane; a vertical overlap chooses a right lane", () => {
+test("Auto chooses the side with fewer crossings in either drawing direction", () => {
   assert.deepEqual(space([existing(290, 120, 200)]), expected(260));
-  assert.deepEqual(space([existing(260.5, 110, 215)]), expected(290.5));
+  assert.deepEqual(space([existing(260.5, 110, 215)]), expected(230.5));
+  assert.deepEqual(space([existing(260.5, 130, 265)]), expected(290.5));
   const reversed = { ...connection, from: connection.to, to: connection.from, fromDirection: left, toDirection: right,
     fromDeviceId: "target", toDeviceId: "source" };
   assert.deepEqual(space([existing(290, 120, 200)], reversed), expected(260).reverse());
-  assert.deepEqual(space([existing(260.5, 110, 215)], reversed), expected(290.5).reverse());
+  assert.deepEqual(space([existing(260.5, 110, 215)], reversed), expected(230.5).reverse());
+  assert.deepEqual(space([existing(260.5, 130, 265)], reversed), expected(290.5).reverse());
+  const targetAbove = { ...connection, from: p(80, 245), to: p(441, 120) };
+  assert.deepEqual(space([existing(260.5, 215, 110)], targetAbove), expected(290.5).reverse());
+  assert.deepEqual(space([existing(260.5, 265, 130)], targetAbove), expected(230.5).reverse());
 });
 
 test("lane search skips occupied slots deterministically without editing existing routes", () => {
-  const routes = [existing(260.5, 101, 202), existing(290.5, 99, 202), existing(320.5, 107, 202, "alien", "elsewhere")];
+  const routes = [existing(260.5, 130, 265), existing(290.5, 141, 276), existing(320.5, 157, 279, "alien", "elsewhere")];
   const before = structuredClone(routes);
   assert.deepEqual(space(routes), expected(350.5));
   assert.deepEqual(space([...routes].reverse()), expected(350.5));
   assert.deepEqual(routes, before);
   assert.deepEqual(space([existing(290.5, 120, 201), existing(260.5, 99, 200, "alien")]), expected(230.5));
+  assert.deepEqual(space([existing(260.5, 120, 200)], { ...connection, midX: 285 }), expected(230.5));
 });
 
 test("unrelated overlaps, simple crossings, endpoint contact and ambiguous overlaps leave the midpoint", () => {
@@ -54,10 +60,10 @@ test("unrelated overlaps, simple crossings, endpoint contact and ambiguous overl
   ]) assert.deepEqual(space(routes), expected(260.5));
 });
 
-test("a lane that cannot clear the socket or that crosses its device body is not forced", () => {
+test("Auto checks the opposite side if a candidate cannot clear the socket", () => {
   const near = { ...connection, to: p(340, 245), midX: 210 };
   assert.deepEqual(space([existing(280, 120, 202)], { ...connection, from: p(242, 120), midX: 341.5 }),
-    expected(341.5));
+    expected(310));
   const tight = { ...near, from: p(260, 120), midX: 300 };
   assert.deepEqual(space([existing(300, 108, 209)], tight), expected(300));
   assert.equal(automaticMidpointRoute({ ...connection, bodies: [{ x: 249, y: 130, width: 25, height: 50 }] }), null);
