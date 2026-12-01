@@ -4485,7 +4485,7 @@ class ProductionEngineBridge {
         : ordinary ? "No clear connector entry from the current bend." : "Choose an ordinary cable connector.";
     }
     const preview = previewProgressiveOrthogonalRoute({
-      from, corners, direction, pointer: state.pointerWorld, zoom: this.camera.zoom, active
+      from, corners, direction, pointer: state.pointerWorld, zoom: this.camera.zoom
     });
     return { ...preview,
       routeStyle: "orthogonal", manualRoute: active, targetError };

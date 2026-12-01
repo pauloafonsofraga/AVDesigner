@@ -443,14 +443,17 @@ export function progressiveOrthogonalTip({ from, corners, direction, pointer, zo
   return { ...origin, [axis]: coord };
 }
 
-export function previewProgressiveOrthogonalRoute({ from, corners, direction, pointer, zoom, active }) {
+export function previewProgressiveOrthogonalRoute({ from, corners, direction, pointer, zoom }) {
   const start = routePoint(from);
   const args = { from: start, corners, direction, pointer, zoom };
   const tip = progressiveOrthogonalTip(args);
-  if (!active && exitsOutward(start, tip, direction, ORTHOGONAL_EXIT_OFFSET)) {
-    // The first turn is only a preview until mouse-up fixes the lead.
-    const tail = progressiveOrthogonalTip({ ...args, corners: [tip] });
-    if (tail !== tip) return { from: start, to: tail, routePoints: [tip] };
+  const canTurn = corners.length ? tip !== corners.at(-1)
+    : exitsOutward(start, tip, direction, ORTHOGONAL_EXIT_OFFSET);
+  if (canTurn) {
+    // The draft looks one leg ahead without adding a fixed bend.
+    const previewCorners = [...corners, tip];
+    const tail = progressiveOrthogonalTip({ ...args, corners: previewCorners });
+    if (tail !== tip) return { from: start, to: tail, routePoints: previewCorners };
   }
   return { from: start, to: tip, routePoints: tip === corners.at(-1) ? corners.slice(0, -1) : corners };
 }
