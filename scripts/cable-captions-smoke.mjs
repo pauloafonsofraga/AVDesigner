@@ -86,6 +86,39 @@ try {
   checks.push("project report and output snapshot count two paired Jump paths plus one direct wire as three logical cables");
   await interactions(page);
 
+  const coveredProject = cableCaptionFixture();
+  const cableCenter = await page.evaluate(() => {
+    const scene = activeEngineBridge().scene, points = scene.wireRenderPolyline(scene.getWire("direct"));
+    return points[Math.floor(points.length / 2)];
+  });
+  const blocker = structuredClone(coveredProject.devices.find(device => device.instanceId === "direct-source"));
+  Object.assign(blocker, { instanceId: "caption-blocker", name: "Caption Blocker", x: cableCenter.x - 80, y: cableCenter.y - 380 });
+  coveredProject.devices.push(blocker);
+  await page.evaluate(project => restoreSnapshot(project), coveredProject);
+  await page.evaluate(center => activeEngineBridge().centerCameraAtWorldPoint(center, "covered-cable-caption", { zoom: 0.75 }), cableCenter);
+  await leaveCable(page, false);
+  await rendered(page, normal);
+  const start = await point(page, "caption-blocker", true);
+  const covered = await point(page, "direct");
+  const grabOffset = 30; // Grab within the body, away from the cable hit target.
+  await page.mouse.move(start.x, start.y - grabOffset);
+  await page.mouse.down();
+  await page.mouse.move(covered.x, covered.y - grabOffset, { steps: 12 });
+  await page.waitForFunction(() => captionHost.dragSession?.selectedIds.includes("caption-blocker"));
+  await rendered(page, normal, false);
+  await page.mouse.up();
+  await rendered(page, normal, false);
+  const dropped = await point(page, "caption-blocker", true);
+  await page.mouse.move(dropped.x, dropped.y - grabOffset);
+  await page.mouse.down();
+  await page.mouse.move(start.x, start.y - grabOffset, { steps: 12 });
+  await page.waitForFunction(() => captionHost.dragSession?.selectedIds.includes("caption-blocker"));
+  await page.mouse.up();
+  await rendered(page, normal);
+  checks.push("dragging a device over the cable hides its caption and moving it away restores it");
+  await page.evaluate(project => restoreSnapshot(project), cableCaptionFixture());
+  await page.evaluate(() => activeEngineBridge().fitToView());
+
   await page.evaluate(() => {
     const bridge = activeEngineBridge();
     bridge.scene.selectWireOnly("physical-1");

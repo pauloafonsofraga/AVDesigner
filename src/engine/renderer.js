@@ -3,6 +3,7 @@ import { TEXT_POINT_PX, WIRENEXUS_FONT_STACK } from "./typography.js";
 import { deviceHeaderLabel, hasOrdinaryDeviceHeader } from "./deviceDisplayName.js";
 import { adapterRotationBounds, adapterWorldPoint, rotateAdapterPoint } from "./adapterRotation.js";
 import {DEFAULT_LAYER_ID, layerSceneView, layerVisible} from './projectLayers.js';
+import { pointInBounds } from "./spatialIndex.js";
 import { attachedConnectorLabelPosition, orientAttachedConnectorVertices, mpoHarnessLabelsNeedUprightFlip } from "./attachedConnectorOrientation.js";
 import { isTransceiverCage, compactTransceiverTooltip } from "./transceiverModules.js";
 import {
@@ -1579,6 +1580,7 @@ export class WebglGraphRenderer {
     });
     let wireLabelCount = 0;
     if (renderOptions.wires) {
+      const captionCovered = cableCaptionOcclusion(scene, offsets, this.activeProjectLayerId);
       const selectedWireIds = highlightedCableWireIds(scene, options.selectedWireIds);
       const hoveredWireId = options.interactionState?.hoveredWire?.wire?.id || options.interactionState?.hoveredWireId || "";
       const wireCandidates = new Map();
@@ -1602,6 +1604,8 @@ export class WebglGraphRenderer {
         if (wire) wireCandidates.set(id, wire);
       });
       wireCandidates.forEach(wire => {
+        if (!layerVisible(wire) || this.activeProjectLayerId &&
+            (wire.layerId || DEFAULT_LAYER_ID) !== this.activeProjectLayerId) return;
         if (dragSession?.affectedWireIds?.has(wire.id)) {
           this.recordWireLayer(options.layerTrace, wire.id, "labelLayer", "suppressed-moving");
           return;
@@ -1612,7 +1616,7 @@ export class WebglGraphRenderer {
         const hovered = hoveredWireId === wire.id;
         const caption = wireCaption(scene, wire, selected || hovered);
         if (!caption) return;
-        drawWireLabel(ctx, scene, wire, camera, offsets, caption);
+        if (!drawWireLabel(ctx, scene, wire, camera, offsets, caption, captionCovered)) return;
         wireLabelCount += 1;
         this.recordWireLayer(options.layerTrace, wire.id, "labelLayer", "drawn");
       });
@@ -3970,9 +3974,10 @@ export function drawEngineOutputLabels(ctx, scene, bounds) {
     drawDeviceLabel(ctx, device, camera);
     if (device.kind === "jump") drawJumpNodeInfoBox(ctx, scene, device, camera);
   });
+  const captionCovered = cableCaptionOcclusion(scene);
   scene.wires.forEach(wire => {
     if (!wire.hideLabel && !scene.isWireHiddenByLoom(wire.id) && !isPhysicalJumpWire(scene, wire)) {
-      drawWireLabel(ctx, scene, wire, camera, null, wireCaption(scene, wire));
+      drawWireLabel(ctx, scene, wire, camera, null, wireCaption(scene, wire), captionCovered);
     }
   });
   for (const plan of scene.loomPlans) {
@@ -4813,7 +4818,25 @@ function zoomDetailStatsForCamera(camera, visibleInfoBoxes = 0, compactInfoBoxes
   };
 }
 
-function drawWireLabel(ctx, scene, wire, camera, offsets, text) {
+function cableCaptionOcclusion(scene, offsets = null, layerId = null) {
+  const body = device => device && layerVisible(device) &&
+    (!layerId || (device.layerId || DEFAULT_LAYER_ID) === layerId) &&
+    ["device", "power-distro"].includes(device.kind) && !device.visual?.stageboxNodeOnly &&
+    !device.visual?.isRackCompact && !device.visual?.referenceImage && !device.multiCoreIdentity;
+  const movingBodies = [];
+  offsets?.forEach(({ dx, dy }, id) => {
+    const device = scene.canvasDeviceForId?.(id) || scene.getDevice(id);
+    if (body(device)) movingBodies.push({ x: device.x + dx, y: device.y + dy, width: device.width, height: device.height });
+  });
+  return point => movingBodies.some(bounds => pointInBounds(point, bounds)) ||
+    scene.spatialIndex.queryPoint(point).some(hit => {
+      if (offsets?.has(hit.id)) return false;
+      const device = scene.canvasDeviceForId?.(hit.id) || hit.payload?.device;
+      return body(device) && pointInBounds(point, device);
+    });
+}
+
+function drawWireLabel(ctx, scene, wire, camera, offsets, text, captionCovered) {
   let points = scene.wireRenderPolyline(wire, offsets);
   if (wire.multiCoreIdentity && wire.routeStyle === "orthogonal" && points.length > 2) {
     let longest = [points[0], points[1]], length = 0;
@@ -4823,7 +4846,7 @@ function drawWireLabel(ctx, scene, wire, camera, offsets, text) {
     }
     points = longest;
   }
-  drawPolylineLabel(ctx, points, camera, text);
+  return drawPolylineLabel(ctx, points, camera, text, null, captionCovered);
 }
 
 function loomLabelsVisible(scene, plan) {
@@ -4832,9 +4855,9 @@ function loomLabelsVisible(scene, plan) {
   return !members.length || members.some(wire => !wire.hideLabel);
 }
 
-function drawPolylineLabel(ctx, points, camera, text, style = null) {
+function drawPolylineLabel(ctx, points, camera, text, style = null, captionCovered = null) {
   const placement = labelPlacementForPolyline(points);
-  if (!placement || !text) return;
+  if (!placement || !text || captionCovered?.(placement)) return false;
   const x = (placement.x - camera.x) * camera.zoom;
   const y = (placement.y - camera.y) * camera.zoom;
   const size = Math.max(10, Math.min(15, 11 * Math.sqrt(camera.zoom))) + TEXT_POINT_PX;
@@ -4852,6 +4875,7 @@ function drawPolylineLabel(ctx, points, camera, text, style = null) {
   ctx.strokeText(text, 0, -8 * Math.max(1, Math.sqrt(camera.zoom)));
   ctx.fillText(text, 0, -8 * Math.max(1, Math.sqrt(camera.zoom)));
   ctx.restore();
+  return true;
 }
 
 function drawLoomSectionLabels(ctx, sections, camera, text, style) {

@@ -66,6 +66,30 @@ test("normal, hovered and selected captions use identities, not cable type or cu
   assert.deepEqual(project, before); assert.equal(wire.label, "Custom cable label"); assert.equal(wire.cableType, "hdmi");
 });
 
+test("a device covering the cable caption hides it in the editor, viewer and print, including when selected", () => {
+  const project = cableCaptionFixture();
+  const probe = sceneFor(project), points = probe.wireRenderPolyline(probe.getWire("direct"));
+  const center = points[Math.floor(points.length / 2)];
+  const blocker = structuredClone(project.devices.find(device => device.instanceId === "direct-source"));
+  Object.assign(blocker, { instanceId: "caption-blocker", name: "Caption Blocker", x: center.x - 80, y: center.y - 80 });
+  project.devices.push(blocker);
+  const scene = sceneFor(project), contract = buildEngineOutputScene(project);
+  assert.ok(!liveLabels(scene).includes(normal));
+  assert.ok(!liveLabels(scene, { selectedWireIds: new Set(["direct"]) }).includes(highlighted));
+  assert.ok(!liveLabels(scene, { interactionState: { hoveredWireId: "direct" } }).includes(highlighted));
+  assert.ok(!liveLabels(createOutputViewerModel(contract).scene).includes(normal));
+  assert.ok(!renderEngineOutputSvg(contract).svg.includes(normal));
+
+  const dragSession = new DragSession({ scene, selectedIds: [blocker.instanceId], startWorld: { x: 0, y: 0 } });
+  dragSession.update({ x: 300, y: 0 });
+  assert.ok(liveLabels(scene, { dragSession }).includes(normal), "moving the blocker off the caption reveals it");
+  dragSession.commit();
+  assert.ok(liveLabels(scene).includes(normal), "the caption is visible even when a different cable section is covered");
+  const dragBack = new DragSession({ scene, selectedIds: [blocker.instanceId], startWorld: { x: 0, y: 0 } });
+  dragBack.update({ x: -300, y: 0 });
+  assert.ok(!liveLabels(scene, { dragSession: dragBack }).includes(normal), "the device hides the caption at its live drag position");
+});
+
 test("moving a connected device hides its cable name until the drag ends", () => {
   const scene = sceneFor();
   const drag = new DragSession({
