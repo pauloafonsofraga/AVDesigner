@@ -4,7 +4,6 @@ import { SpatialIndex } from "./spatialIndex.js";
 import {
   cleanOrthogonalRoutePoints,
   cleanEditedOrthogonalSegment,
-  createOrthogonalRouteModel,
   moveOrthogonalRouteSegment,
   moveOrthogonalRoutePoint,
   orthogonalRouteSegmentsForWire,
@@ -1796,12 +1795,6 @@ export class SceneGraph {
     return moved;
   }
 
-  orthogonalDoglegModel(wire) {
-    if (!this.isOrdinaryOrthogonalWire(wire)) return null;
-    return createOrthogonalRouteModel({ from: this.endpointForWire(wire, "from"),
-      to: this.endpointForWire(wire, "to"), routePoints: wire.routePoints, preserveRoutePoints: true });
-  }
-
   finalizeSnappedOrthogonalSegment(wireId, { refreshIndexes = true, segmentIndex = -1 } = {}) {
     const wire = this.getWire(wireId);
     if (!wire || wire.routeStyle !== "orthogonal") {
@@ -2100,14 +2093,14 @@ export class SceneGraph {
     return ORTHOGONAL_SOCKET_DIRECTIONS[anchor?.side || connector.side] || null;
   }
 
-  ordinaryOrthogonalCreation(wire, cursor, baseline, alternate) {
+  ordinaryOrthogonalCreation(wire, cursor, baseline) {
     const fromDirection = this.orthogonalSocketDirection(wire, "from");
     const toDirection = wire.toDeviceId && this.orthogonalSocketDirection(wire, "to");
     if (!fromDirection || wire.toSurfaceId || wire.toDeviceId && !toDirection) return null;
     const from = this.endpointForWire(wire, "from");
     const to = toDirection ? this.endpointForWire(wire, "to") : cursor;
     const bodies = [this.getDevice(wire.fromDeviceId), this.getDevice(wire.toDeviceId)].filter(Boolean);
-    return planOrthogonalCreation({ from, to, fromDirection, toDirection, bodies, baseline, alternate }) ||
+    return planOrthogonalCreation({ from, to, fromDirection, toDirection, bodies, baseline }) ||
       { from, to, routeStyle: "orthogonal", routePoints: [], blocked: true };
   }
 

@@ -71,136 +71,79 @@ try {
     return [wire.from, ...wire.routePoints, wire.to];
   });
 
-  {
-    const failures = [];
-    const check = async (name, run) => {
-      try {
-        await run();
-        console.log(`PASS: ${name}`);
-      } catch (error) {
-        failures.push(new Error(name, { cause: error }));
-      } finally {
+  const authoredProject = () => {
+    const project = fixture(144, 1);
+    author(project.connections[0], [p(440, 170), p(440, 255), p(650, 255), p(650, 314)]);
+    return project;
+  };
+  for (const zoom of [.3, 1.15]) {
+    for (const axis of ["horizontal", "vertical"]) {
+      const location = axis === "horizontal" ? p(545, 255) : p(440, 210);
+      const target = axis === "horizontal" ? p(location.x, location.y + 32 / zoom) : p(location.x + 32 / zoom, location.y);
+      let plain;
+      for (const modifier of ["plain", "held", "late"]) {
+        await load(authoredProject(), zoom);
+        await click(location);
+        const before = await read();
+        if (modifier === "held") await page.keyboard.down("Shift");
+        await press(location);
+        if (modifier === "late") await page.keyboard.down("Shift");
+        await move(target);
+        const draft = await read();
+        const [path] = draft.paths;
+        assert.notDeepEqual(draft.paths, before.paths);
+        assert.equal(path.length, before.paths[0].length, "drag moves a span without adding bends");
+        assert.deepEqual(path[0], before.paths[0][0]);
+        assert.deepEqual(path.at(-1), before.paths[0].at(-1));
+        orthogonal(path);
+        assert.deepEqual(draft.raw, before.raw);
+        if (modifier === "late") await page.keyboard.up("Shift");
         await page.mouse.up();
         await page.keyboard.up("Shift");
-      }
-    };
-    for (const zoom of [.3, 1.15]) {
-      for (const late of [false, true]) {
-        await check(`dogleg at ${Math.round(zoom * 100)}% (Shift ${late ? "after" : "before"} mouse-down)`, async () => {
-          const project = fixture(144, 1);
-          author(project.connections[0], [p(440, 170), p(440, 255), p(650, 255), p(650, 314)]);
-          await load(project, zoom);
-          const location = p(545, 255);
-          await click(location);
-          const before = await read();
-          const plateau = p(location.x, location.y + 32 / zoom);
-          const [px, py] = await screen(plateau);
-          const clip = { x: Math.round(px) - 4, y: Math.round(py) - 4, width: 8, height: 8 };
-          await frame();
-          const beforePixels = await page.screenshot({ clip });
-          if (!late) await page.keyboard.down("Shift");
-          await press(location);
-          if (late) await page.keyboard.down("Shift");
-          await move(plateau);
-          const draft = await read();
-          const [path] = draft.paths;
-          assert.equal(path.length, before.paths[0].length + 4, "the canvas preview should insert four editable vertices");
-          orthogonal(path);
-          assert.deepEqual(path.slice(0, 3), before.paths[0].slice(0, 3));
-          assert.deepEqual(path.slice(-3), before.paths[0].slice(-3));
-          assert.deepEqual(draft.raw, before.raw);
-          await frame();
-          assert.notDeepEqual(await page.screenshot({ clip }), beforePixels, "the new plateau is rendered on canvas");
-          if (late) await page.keyboard.up("Shift");
-          assert.deepEqual((await read()).paths, draft.paths);
-          await page.mouse.up();
-          await page.keyboard.up("Shift");
-          const committed = await read();
-          assert.deepEqual(committed.paths, draft.paths);
-          assert.equal(committed.history, before.history + 1);
-          await page.locator("#undoAction").click();
-          assert.deepEqual((await read()).paths, before.paths);
-          await page.locator("#redoAction").click();
-          assert.deepEqual((await read()).paths, committed.paths);
-        });
-      }
-      for (const layout of ["left to right", "right to left, input first", "right to left, outward-facing ports"]) {
-        await check(`stationary creation at ${Math.round(zoom * 100)}% (${layout})`, async () => {
-          const project = fixture(-156, 0);
-          const inputFirst = layout.includes("input first");
-          if (layout.includes("outward-facing")) {
-            project.devices[0].x = 800;
-            project.devices[1].x = 100;
-          }
-          await load(project, zoom);
-          const start = inputFirst ? "sink" : "source";
-          const end = inputFirst ? "source" : "sink";
-          const outward = inputFirst ? -1 : 1;
-          await press(await port(start));
-          await move(await port(end));
-          const normal = await preview();
-          await page.keyboard.down("Shift");
-          await frame();
-          const alternate = await preview();
-          assert.notDeepEqual(alternate, normal, "Shift should choose a different valid route without moving the mouse");
-          orthogonal(alternate);
-          assert.ok((alternate[1].x - normal[0].x) * outward >= 33);
-          assert.ok((normal.at(-1).x - alternate.at(-2).x) * outward >= 33);
-          assert.deepEqual(alternate[0], normal[0]);
-          assert.deepEqual(alternate.at(-1), normal.at(-1));
-          await page.keyboard.up("Shift");
-          await frame();
-          assert.deepEqual(await preview(), normal);
-          await page.keyboard.down("Shift");
-          await frame();
-          assert.deepEqual(await preview(), alternate);
-          await page.mouse.up();
-          await page.keyboard.up("Shift");
-          const { paths, raw } = await read();
-          const expected = raw[0].from.deviceId === start ? alternate : [...alternate].reverse();
-          assert.deepEqual(paths[0], expected);
-        });
+        const committed = await read();
+        assert.deepEqual(committed.paths, draft.paths);
+        assert.equal(committed.history, before.history + 1);
+        if (modifier === "plain") plain = committed.paths;
+        else assert.deepEqual(committed.paths, plain, "Shift and plain drags use identical geometry");
       }
     }
-    assert.deepEqual(errors, []);
-    if (failures.length) throw new AggregateError(failures, "Shift gesture acceptance failures");
-    if (process.argv.includes("--shift-retries")) {
-      await browser.close();
-      process.exit(0);
+    for (const layout of ["left to right", "input first", "outward-facing"]) {
+      const project = fixture(-156, 0);
+      const inputFirst = layout === "input first";
+      if (layout === "outward-facing") {
+        project.devices[0].x = 800;
+        project.devices[1].x = 100;
+      }
+      await load(project, zoom);
+      const start = inputFirst ? "sink" : "source";
+      const end = inputFirst ? "source" : "sink";
+      const outward = inputFirst ? -1 : 1;
+      await press(await port(start));
+      await move(await port(end));
+      const normal = await preview();
+      const anchor = normal[0], destination = normal.at(-1);
+      if (layout === "left to right") {
+        assert.deepEqual(normal, [anchor, p(537, anchor.y), p(537, destination.y), destination], "baseline shape");
+      }
+      orthogonal(normal);
+      assert.ok((normal[1].x - anchor.x) * outward >= 33);
+      assert.ok((destination.x - normal.at(-2).x) * outward >= 33);
+      await page.keyboard.down("Shift");
+      await frame();
+      assert.deepEqual(await preview(), normal);
+      await page.keyboard.up("Shift");
+      await frame();
+      assert.deepEqual(await preview(), normal);
+      await page.keyboard.down("Shift");
+      await move(p(destination.x + 2 / zoom, destination.y));
+      assert.deepEqual(await preview(), normal, "Shift does not change the route on mouse movement either");
+      await page.mouse.up();
+      await page.keyboard.up("Shift");
+      const { paths, raw } = await read();
+      assert.deepEqual(paths[0], raw[0].from.deviceId === start ? normal : [...normal].reverse());
     }
+    console.log(`PASS: plain and Shift segment dragging and unchanged creation preview at ${Math.round(zoom * 100)}% zoom`);
   }
-
-  await load(fixture(160, 0));
-  await press(await port("source"));
-  await move(await port("sink"));
-  const normal = await preview();
-  const anchor = normal[0], destination = normal.at(-1);
-  assert.deepEqual(normal, [anchor, p(537, anchor.y), p(537, destination.y), destination], "Phase 1 default path");
-  await page.keyboard.down("Shift");
-  const alternate = await preview();
-  assert.notDeepEqual(alternate, normal);
-  orthogonal(alternate);
-  assert.ok(alternate[1].x - anchor.x >= 33 && destination.x - alternate.at(-2).x >= 33);
-  await page.keyboard.up("Shift");
-  assert.deepEqual(await preview(), normal);
-  await page.keyboard.down("Shift");
-  await page.mouse.up();
-  await page.keyboard.up("Shift");
-  assert.deepEqual((await read()).paths[0], alternate);
-  assert.equal((await read()).raw[0].from.connectorId, "port-0");
-  assert.equal((await read()).raw[0].to.connectorId, "port-0");
-  console.log("PASS: stationary Shift press/release, normal shape parity, and alternate preview-to-commit");
-
-  await load(fixture(0, 0));
-  await press(await port("source"));
-  await move(await port("sink"));
-  await page.keyboard.down("Shift");
-  assert.equal((await preview()).length, 2);
-  await page.getByRole("status").filter({ hasText: "Alternate bend unavailable" }).waitFor();
-  await page.mouse.up();
-  await page.keyboard.up("Shift");
-  console.log("PASS: unavailable orientation leaves a valid path and gives feedback");
-
   let q = fixture(160, 0);
   await load(q);
   await page.locator("#wirePlacementSelect").selectOption("manual");
@@ -216,33 +159,57 @@ try {
   await page.locator("#wirePlacementSelect").selectOption("auto");
   console.log("PASS: clicked waypoints retain their existing behavior");
 
-  await load(fixture(0, 1));
-  const middle = p(520, 170), before = await read();
-  await click(middle);
-  await page.keyboard.down("Shift"); await click(middle); await page.keyboard.up("Shift");
+  await load(authoredProject());
+  const span = p(545, 255), before = await read();
+  await click(span);
+  await page.keyboard.down("Shift"); await click(span); await page.keyboard.up("Shift");
   assert.deepEqual(await selected(), []);
   assert.deepEqual(await read(), before);
-  await click(middle);
-  await page.keyboard.down("Shift"); await press(middle); await move(p(565, 170)); await page.mouse.up(); await page.keyboard.up("Shift");
-  assert.deepEqual(await read(), before, "a parallel Shift-drag is not an edit");
-  await page.keyboard.down("Shift"); await press(middle); await move(p(520, 228)); await move(middle); await page.mouse.up(); await page.keyboard.up("Shift");
+  await page.keyboard.down("Shift"); await click(span); await page.keyboard.up("Shift");
+  assert.deepEqual(await selected(), ["cable-0"]);
+  await page.keyboard.down("Shift"); await press(span); await move(p(580, 255)); await page.mouse.up(); await page.keyboard.up("Shift");
+  assert.deepEqual(await read(), before, "drag along the span is not an edit");
+  await page.keyboard.down("Shift"); await press(span); await move(p(545, 300)); await move(span); await page.mouse.up(); await page.keyboard.up("Shift");
   assert.deepEqual(await read(), before, "return to the origin stays a no-op");
-  await page.keyboard.down("Shift"); await press(middle); await move(p(520, 228)); await page.keyboard.press("Escape");
+  await page.keyboard.down("Shift"); await press(span); await move(p(545, 300)); await page.keyboard.press("Escape");
   await page.mouse.up(); await page.keyboard.up("Shift");
-  assert.deepEqual(await read(), before, "Escape cancels a dogleg without committing");
-  await press(middle); await page.keyboard.down("Shift"); await move(p(520, 228)); await page.keyboard.up("Shift"); await page.mouse.up();
-  const dogleg = await read();
-  orthogonal(dogleg.paths[0]);
-  assert.equal(dogleg.raw[0].routePoints.length, 4);
-  assert.equal(dogleg.history, before.history + 1);
-  await page.locator("#undoAction").click();
-  assert.deepEqual((await read()).raw, before.raw);
-  assert.deepEqual((await read()).paths, before.paths);
-  await page.locator("#redoAction").click();
-  assert.deepEqual((await read()).raw, dogleg.raw);
-  await press(p(520, 228)); await move(p(520, 262)); await page.mouse.up();
+  assert.deepEqual(await read(), before, "Escape cancels a segment drag without committing");
+
+  await load(fixture(0, 1));
+  const middle = p(520, 170);
+  const straight = await read();
+  await click(middle, { button: "right" });
+  await page.getByRole("button", { name: "Create Corner", exact: true }).click();
+  const corner = await read();
+  assert.equal(corner.history, straight.history + 1);
+  assert.equal(corner.raw[0].routePoints.length, 1);
+  const handle = corner.raw[0].routePoints[0];
+  assert.ok(Math.abs(handle.x - middle.x) <= 1 && handle.y === middle.y);
+  await page.keyboard.down("Shift"); await click(handle); await page.keyboard.up("Shift");
+  assert.deepEqual(await selected(), []);
+  assert.deepEqual(await read(), corner, "Shift-clicking the handle is also selection only");
+  await click(handle);
+  await press(handle);
+  await move(p(520, 250));
+  const cornerDraft = await read();
+  await page.mouse.up();
   const moved = await read();
-  assert.notDeepEqual(moved.paths, dogleg.paths);
+  assert.notDeepEqual(moved.paths, corner.paths);
+  assert.deepEqual(moved.paths, cornerDraft.paths);
+  orthogonal(moved.paths[0]);
+  assert.deepEqual(moved.paths[0][0], straight.paths[0][0]);
+  assert.deepEqual(moved.paths[0].at(-1), straight.paths[0].at(-1));
+  assert.equal(moved.history, corner.history + 1);
+  await page.locator("#undoAction").click();
+  assert.deepEqual((await read()).raw, corner.raw);
+  assert.deepEqual((await read()).paths, corner.paths);
+  await page.locator("#undoAction").click();
+  assert.deepEqual((await read()).paths, straight.paths);
+  await page.locator("#redoAction").click();
+  assert.deepEqual((await read()).raw, corner.raw);
+  await page.locator("#redoAction").click();
+  assert.deepEqual((await read()).raw, moved.raw);
+  assert.deepEqual((await read()).paths, moved.paths);
   const downloaded = page.waitForEvent("download");
   await page.locator("#saveProjectAs").click();
   await load(await readFile(await (await downloaded).path()));
@@ -266,7 +233,7 @@ try {
     await offline.close();
     await rm(directory, { recursive: true, force: true });
   }
-  console.log("PASS: dogleg threshold/no-op, existing segment edit, Undo/Redo, .avd reopen, and offline HTML");
+  console.log("PASS: Shift-click, no-op and cancellation, Create Corner and corner dragging, Undo/Redo, .avd reopen, and offline HTML");
 
   for (const zoom of [.2, .7, 1.6]) {
     q = fixture(160, 1);

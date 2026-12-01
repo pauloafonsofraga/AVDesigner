@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createOrthogonalRouteModel, planOrthogonalCreation, sameOrthogonalRouteGeometry } from "../src/engine/orthogonalRouting.js";
+import { addWireRoutePoint } from "../src/engine/wireRouteEditing.js";
 import { hitTestWire, shortOrthogonalSpanWins } from "../src/engine/hitTest.js";
 import { createTopologyCommand, createTopologyReplayState, replayTopologyCommand } from "../src/engine/topologyCommandProtocol.js";
 import { createCanvasClipboardPayload, prepareCanvasClipboardPaste } from "../src/engine/canvasClipboard.js";
@@ -12,69 +13,44 @@ const ends = plan => [plan.from, ...plan.routePoints, plan.to];
 const assertAxes = points => points.slice(1).forEach((b, i) =>
   assert.notEqual(b.x === points[i].x, b.y === points[i].y, "one axis changes per segment"));
 
-test("Shift can change the initial free axis while retaining socket stubs and the default shape", () => {
+test("default creation retains the existing shape and outward socket directions", () => {
   const options = { from: p(106, 36), to: p(394, 108), fromDirection: right, toDirection: left,
     bodies: [{ x: 0, y: 0, width: 100, height: 80 }, { x: 400, y: 80, width: 100, height: 80 }],
     baseline: [p(266, 36), p(266, 108)] };
-  const normal = planOrthogonalCreation(options), alternate = planOrthogonalCreation({ ...options, alternate: true });
-  assert.deepEqual(normal.routePoints, options.baseline);
-  assert.equal(alternate.limited, false);
-  assert.notDeepEqual(alternate.routePoints, normal.routePoints);
-  assert.equal(alternate.routePoints[0].x, 139);
-  assert.notEqual(alternate.routePoints[1].y, 36);
-  assert.deepEqual(alternate.from, normal.from);
-  assert.deepEqual(alternate.to, normal.to);
-  assertAxes(ends(alternate));
+  assert.deepEqual(ends(planOrthogonalCreation(options)), [options.from, ...options.baseline, options.to]);
+  const straight = { from: p(100, 70), to: p(300, 70), fromDirection: right, toDirection: left };
+  assert.deepEqual(ends(planOrthogonalCreation(straight)), [straight.from, straight.to]);
 });
 
-test("outward-facing sockets can toggle to a safe alternate beyond the simple elbows", () => {
-  const options = { from: p(1066, 170), to: p(94, 14), fromDirection: right, toDirection: left,
-    bodies: [{ x: 800, y: 0, width: 260, height: 430 }, { x: 100, y: -156, width: 260, height: 430 }] };
-  for (const reversed of [false, true]) {
-    const ports = reversed
-      ? { ...options, from: options.to, to: options.from, fromDirection: left, toDirection: right }
-      : options;
-    const sign = reversed ? -1 : 1;
-    const normal = planOrthogonalCreation(ports);
-    const alternate = planOrthogonalCreation({ ...ports, alternate: true });
-    assertAxes(ends(alternate));
-    assert.equal(alternate.limited, false);
-    assert.deepEqual(alternate.from, normal.from);
-    assert.deepEqual(alternate.to, normal.to);
-    assert.equal((normal.routePoints[0].x - normal.from.x) * sign, 33);
-    assert.ok((alternate.routePoints[0].x - alternate.from.x) * sign > 33);
-    assert.ok((alternate.to.x - alternate.routePoints.at(-1).x) * sign >= 33);
-    assert.ok(alternate.routePoints.some(point => point.y < -156 || point.y > 430));
+test("creation still routes around its endpoint bodies when the ports face away", () => {
+  const bodies = [{ x: 800, y: 0, width: 260, height: 430 }, { x: 100, y: -156, width: 260, height: 430 }];
+  for (const [from, to, fromDirection, toDirection] of [
+    [p(1066, 170), p(94, 14), right, left],
+    [p(94, 14), p(1066, 170), left, right]
+  ]) {
+    const path = ends(planOrthogonalCreation({ from, to, fromDirection, toDirection, bodies }));
+    assertAxes(path);
+    assert.ok((path[1].x - from.x) * fromDirection.x >= 33);
+    assert.ok((path.at(-2).x - to.x) * toDirection.x >= 33);
+    assert.ok(path.some(point => point.y < -156 || point.y > 430));
   }
-});
-
-test("collinear ports signal a fallback, and reversed ports use a route outside both bodies", () => {
-  const options = { from: p(100, 70), to: p(300, 70), fromDirection: right, toDirection: left, alternate: true };
-  const straight = planOrthogonalCreation(options);
-  assert.equal(straight.limited, true);
-  assert.deepEqual(ends(straight), [options.from, options.to]);
-  const swapped = planOrthogonalCreation({ ...options, from: p(420, 70), to: p(95, 70),
-    bodies: [{ x: 320, y: 0, width: 94, height: 125 }, { x: 101, y: 0, width: 94, height: 125 }] });
-  const path = ends(swapped);
-  assertAxes(path);
-  assert.ok(path[1].x > path[0].x && path.at(-2).x < path.at(-1).x);
-  assert.ok(path.some(point => point.y < 0 || point.y > 125));
   const vertical = planOrthogonalCreation({ from: p(30, 0), to: p(100, -100), fromDirection: top, toDirection: bottom });
   assert.equal(vertical.from.x, vertical.routePoints[0].x);
   assert.ok(vertical.routePoints[0].y < vertical.from.y && vertical.routePoints.at(-1).y > vertical.to.y);
 });
 
-test("a dogleg changes only the picked span, is editable, and cannot collapse the sockets", () => {
-  const model = createOrthogonalRouteModel({ from: p(0, 0), to: p(180, 0), preserveRoutePoints: true });
-  const dogleg = model.insertDogleg(0, p(20, 0), 21, 14);
-  assert.deepEqual(dogleg, [p(33, 0), p(33, 21), p(61, 21), p(61, 0)]);
-  assert.equal(model.insertDogleg(0, p(20, 0), 0, 14), null);
-  assert.equal(createOrthogonalRouteModel({ from: p(0, 0), to: p(45, 0) }).insertDogleg(0, p(20, 0), 21, 14), null);
-  const edited = createOrthogonalRouteModel({ from: model.from, to: model.to, routePoints: dogleg });
-  assertAxes(edited.fullPoints);
-  assert.deepEqual(edited.moveSegment(2, 40).routePoints, [p(33, 0), p(33, 40), p(61, 40), p(61, 0)]);
+test("Create Corner adds an editable point without changing the existing path", () => {
+  const from = p(0, 0), to = p(180, 0);
+  const added = addWireRoutePoint({ wire: { id: "wire", routeStyle: "orthogonal" }, from, to,
+    nearestPoint: p(90, 0), segmentIndex: 0, preserveRoutePoints: true });
+  assert.deepEqual(added.routePoints, [p(90, 0)]);
+  const model = createOrthogonalRouteModel({ from, to, routePoints: added.routePoints, preserveRoutePoints: true,
+    fromDirection: right, toDirection: left });
+  assert.ok(sameOrthogonalRouteGeometry(model.fullPoints, [from, to]));
+  const changed = model.moveCorner(0, p(90, 30));
+  assertAxes([from, ...changed.routePoints, to]);
+  assert.deepEqual(changed.routePoints, [p(90, 0), p(90, 30), p(123, 30), p(123, 0)]);
 });
-
 test("segment and corner drag cannot cross their socket stubs", () => {
   const model = createOrthogonalRouteModel({ from: p(0, 0), to: p(100, 70), fromDirection: right, toDirection: left,
     routePoints: [p(50, 0), p(50, 70)], preserveRoutePoints: true });
@@ -109,23 +85,22 @@ test("short run centers outrank nearby corners; exact endpoints and off-line pic
   }
 });
 
-test("a dogleg keeps its translated geometry on duplicate and replays as one cable edit", async () => {
+test("existing authored bends keep their translated geometry on duplicate and replay as one cable edit", async () => {
   const project = cableTypeSelectionFixture();
   project.wireMode = "orthogonal";
   project.connections = project.connections.slice(0, 1);
   const next = structuredClone(project);
-  const model = createOrthogonalRouteModel({ from: p(266, 170), to: p(774, 170) });
-  const dogleg = model.insertDogleg(0, p(530, 170), 220, 15);
-  Object.assign(next.connections[0], { manualRoute: true, manualRouteStyle: "orthogonal", routePoints: dogleg });
-  const state = createTopologyReplayState("dogleg");
-  const command = await createTopologyCommand(project, next, { state, intent: "dogleg" });
+  const bends = [p(515, 170), p(515, 220), p(545, 220), p(545, 170)];
+  Object.assign(next.connections[0], { manualRoute: true, manualRouteStyle: "orthogonal", routePoints: bends });
+  const state = createTopologyReplayState("bend");
+  const command = await createTopologyCommand(project, next, { state, intent: "route-edit" });
   assert.equal(command.changes.length, 1);
-  assert.deepEqual((await replayTopologyCommand(project, command, state)).project.connections[0].routePoints, dogleg);
+  assert.deepEqual((await replayTopologyCommand(project, command, state)).project.connections[0].routePoints, bends);
   const items = next.devices.map(device => ({ type: "device", id: device.instanceId }));
   const payload = createCanvasClipboardPayload(next, items, { x: 0, y: 0, width: 1040, height: 430 });
   const plan = prepareCanvasClipboardPaste(payload, next, p(300, 500));
   const copy = plan.additions.connections[0], origin = plan.additions.devices[0];
   const restore = point => p(point.x - origin.x, point.y - origin.y);
   assert.notEqual(copy.id, project.connections[0].id);
-  assert.ok(sameOrthogonalRouteGeometry(copy.routePoints.map(restore), dogleg));
+  assert.ok(sameOrthogonalRouteGeometry(copy.routePoints.map(restore), bends));
 });
