@@ -2152,13 +2152,14 @@ export class SceneGraph {
     const from = this.endpointForWire(wire, "from");
     const to = toDirection ? this.endpointForWire(wire, "to") : cursor;
     const bodies = [this.getDevice(wire.fromDeviceId), this.getDevice(wire.toDeviceId)].filter(Boolean);
-    if (auto && toDirection && this.isOrdinaryOrthogonalWire(wire)) {
-      const fromAnchor = this.rawEndpointForWire(wire, "from"), toAnchor = this.rawEndpointForWire(wire, "to");
+    if (auto && (!toDirection || this.isOrdinaryOrthogonalWire(wire))) {
+      const fromAnchor = this.rawEndpointForWire(wire, "from");
+      const targetX = toDirection ? this.rawEndpointForWire(wire, "to").x : cursor.x;
       const options = { from, to, fromDirection, toDirection, bodies, fromDeviceId: wire.fromDeviceId,
-        toDeviceId: wire.toDeviceId, midX: (fromAnchor.x + toAnchor.x) / 2 };
+        toDeviceId: wire.toDeviceId, midX: (fromAnchor.x + targetX) / 2 };
       const midpoint = automaticMidpointRoute(options);
       if (midpoint) {
-        if (!spaceOnRelease || !midpoint.routePoints.length) return midpoint;
+        if (!toDirection || !spaceOnRelease || !midpoint.routePoints.length) return midpoint;
         const area = inflateBounds(pointsBounds([from, to]), 1);
         const neighbors = this.wireIndex.queryRect(area)
           .map(item => item.payload?.wire)

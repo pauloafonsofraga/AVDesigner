@@ -75,6 +75,26 @@ try {
 
   await load(fixture());
   assert.equal(await page.locator("#wirePlacementSelect").inputValue(), "auto");
+  const freeSource = await port("source", 0);
+  for (const zoom of [1, 0.75]) {
+    await page.evaluate(zoom => activeEngineBridge().centerCameraAtWorldPoint({ x: 560, y: 400 },
+      "auto-routing-free-preview", { zoom }), zoom);
+    await move(freeSource);
+    await page.mouse.down();
+    const previewLanes = [];
+    for (const y of [225.38, 225.43, 225.47, 225.52, 225.58]) {
+      await page.mouse.move(...await screen(p(700, y)));
+      const { preview } = await read();
+      const vertical = preview.find((point, i) => point.x === preview[i + 1]?.x && point.y !== preview[i + 1].y);
+      assert.ok(vertical, "the free preview has a vertical leg");
+      previewLanes.push(vertical.x);
+    }
+    assert.ok(Math.max(...previewLanes) - Math.min(...previewLanes) < 1,
+      `a sub-pixel move must not jump between the midpoint and the cursor at zoom ${zoom}: ${previewLanes}`);
+    await page.mouse.up();
+    assert.equal((await read()).raw.length, 0);
+  }
+  console.log("PASS: fractional cursor motion keeps the live Auto bend at a stable midpoint");
   const empty = await drag(await port("source", 0), p(400, 225));
   assert.equal(empty.before.progressive, false);
   assert.equal(empty.after.preview, null, "release away from a connector cancels Auto");

@@ -445,13 +445,18 @@ export function exactOrthogonalPath(points) {
 }
 
 export function automaticMidpointRoute({ from, to, fromDirection, toDirection, bodies = [], midX }, laneX = midX) {
-  if (!fromDirection?.x || !toDirection?.x || !Number.isFinite(laneX)) return null;
+  // An unsnapped cursor has no socket direction or clearance requirement.
+  if (!fromDirection?.x || toDirection && !toDirection.x || !Number.isFinite(laneX)) return null;
+  if (!toDirection && (to.x - from.x) * fromDirection.x > 0 &&
+      (laneX - from.x) * fromDirection.x < ORTHOGONAL_EXIT_OFFSET) {
+    laneX = from.x + fromDirection.x * ORTHOGONAL_EXIT_OFFSET;
+  }
   const interior = from.y === to.y ? [] : [{ x: laneX, y: from.y }, { x: laneX, y: to.y }];
   const path = [from, ...interior, to];
   const reach = interior.length ? ORTHOGONAL_EXIT_OFFSET : 0;
   const fromRun = (path[1].x - from.x) * fromDirection.x;
-  const toRun = (path.at(-2).x - to.x) * toDirection.x;
-  if (fromRun <= 0 || toRun <= 0 || fromRun < reach || toRun < reach ||
+  const toRun = toDirection ? (path.at(-2).x - to.x) * toDirection.x : null;
+  if (fromRun <= 0 || fromRun < reach || toDirection && (toRun <= 0 || toRun < reach) ||
       path.slice(1).some((point, i) => bodies.some(rect => crossesBody(path[i], point, rect)))) return null;
   return { from, to, routeStyle: "orthogonal", routePoints: interior };
 }

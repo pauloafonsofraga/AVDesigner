@@ -26,6 +26,25 @@ test("Auto midpoint uses the supplied exact anchor midpoint in either drawing di
   assert.deepEqual(automaticMidpointRoute({ ...connection, to: p(441, 120) }).routePoints, []);
 });
 
+test("free Auto preview ignores rounded legacy bends for fractional cursor movement", () => {
+  const project = cableTypeSelectionFixture();
+  project.connections = [];
+  const scene = new SceneGraph();
+  scene.setData(normalizeAvDesignerProject(project));
+  const draft = { fromDeviceId: "source", fromConnectorId: "port-0", routeStyle: "orthogonal" };
+  for (const y of [225.43, 225.47, 225.52]) {
+    const cursor = p(700, y);
+    const legacyBaseline = [p(496.5, 170), p(496.5, Math.round(y * 10) / 10)];
+    const preview = scene.ordinaryOrthogonalCreation(draft, cursor, legacyBaseline, { auto: true });
+    assert.deepEqual(preview.routePoints, [p(480, 170), p(480, y)]);
+    assert.deepEqual(preview.to, cursor);
+  }
+  const near = (x, y) => scene.ordinaryOrthogonalCreation(draft, p(x, y), [], { auto: true }).routePoints[0].x;
+  assert.equal(near(310, 225.47), 299);
+  assert.equal(near(337, 225.47), 299);
+  assert.equal(near(339, 225.47), 299.5);
+});
+
 test("Auto chooses the side with fewer crossings in either drawing direction", () => {
   assert.deepEqual(space([existing(290, 120, 200)]), expected(260));
   assert.deepEqual(space([existing(260.5, 110, 215)]), expected(230.5));
