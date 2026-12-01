@@ -83,6 +83,7 @@ import {
   buildPreviewOrthogonalInteriorPoints,
   createOrthogonalRouteModel,
   finishProgressiveOrthogonalRoute,
+  previewProgressiveOrthogonalRoute,
   progressiveOrthogonalTip,
   orthogonalWirePoints,
   orthogonalRouteDiagnostics,
@@ -4483,9 +4484,10 @@ class ProductionEngineBridge {
       targetError = !sourceUnchanged ? "The source connector changed. Cancel and start again."
         : ordinary ? "No clear connector entry from the current bend." : "Choose an ordinary cable connector.";
     }
-    const tip = progressiveOrthogonalTip({ from, corners, direction, pointer: state.pointerWorld, zoom: this.camera.zoom });
-    return { from: { x: Math.round(from.x), y: Math.round(from.y) }, to: tip,
-      routePoints: tip === corners.at(-1) ? corners.slice(0, -1) : corners,
+    const preview = previewProgressiveOrthogonalRoute({
+      from, corners, direction, pointer: state.pointerWorld, zoom: this.camera.zoom, active
+    });
+    return { ...preview,
       routeStyle: "orthogonal", manualRoute: active, targetError };
   }
 

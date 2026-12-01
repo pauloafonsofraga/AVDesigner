@@ -443,6 +443,18 @@ export function progressiveOrthogonalTip({ from, corners, direction, pointer, zo
   return { ...origin, [axis]: coord };
 }
 
+export function previewProgressiveOrthogonalRoute({ from, corners, direction, pointer, zoom, active }) {
+  const start = routePoint(from);
+  const args = { from: start, corners, direction, pointer, zoom };
+  const tip = progressiveOrthogonalTip(args);
+  if (!active && exitsOutward(start, tip, direction, ORTHOGONAL_EXIT_OFFSET)) {
+    // The first turn is only a preview until mouse-up fixes the lead.
+    const tail = progressiveOrthogonalTip({ ...args, corners: [tip] });
+    if (tail !== tip) return { from: start, to: tail, routePoints: [tip] };
+  }
+  return { from: start, to: tip, routePoints: tip === corners.at(-1) ? corners.slice(0, -1) : corners };
+}
+
 // Only the final joint is resolved here. Every bend the user has fixed is
 // carried through unchanged, even when a different joint would be shorter.
 export function finishProgressiveOrthogonalRoute({ from, corners, direction, to, toDirection, bodies = [] }) {

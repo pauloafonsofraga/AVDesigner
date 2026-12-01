@@ -65,10 +65,26 @@ try {
     assert.equal(initial.length, 2);
     assert.equal(initial[1].y, start.y);
     near(initial[1].x, 440);
+    const [x, y] = await screen(p(initial[1].x, (start.y + 265) / 2));
+    const clip = { x: Math.round(x) - 4, y: Math.round(y) - 4, width: 8, height: 8 };
+    const straightPixels = zoom === 1 ? await page.screenshot({ clip }) : null;
+    await move(p(440, 265));
+    const held = await read();
+    assert.equal(held.active, false);
+    assert.deepEqual(held.corners, [], "a held bend is not fixed yet");
+    assert.equal(held.path.length, 3, "both legs are already visible before mouse-up");
+    assert.deepEqual(held.path.slice(0, 2), initial);
+    assert.equal(held.path[2].x, initial[1].x);
+    near(held.path[2].y, 265);
+    if (straightPixels) {
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      assert.notDeepEqual(await page.screenshot({ clip }), straightPixels, "the perpendicular leg is rendered while held");
+    }
     await page.mouse.up();
     const first = await read(), a = first.corners[0];
     assert.ok(first.active);
-    assert.deepEqual(first.path, initial);
+    assert.deepEqual(first.path, held.path, "releasing fixes the bend without changing the preview");
+    assert.deepEqual(first.corners, [initial[1]]);
     assert.equal(first.wires.length, 0);
     await move(p(a.x + 22 / zoom, a.y + 3 / zoom));
     assert.deepEqual((await read()).path, initial, "sub-threshold travel cannot create a vertical leg");
@@ -164,11 +180,14 @@ try {
   const lead = (await read()).path;
   assert.equal(lead[1].x, start.x);
   assert.ok(lead[1].y >= start.y + 66);
-  await page.mouse.up();
   await move(p(start.x + 140, lead[1].y + 4));
+  const held = (await read()).path;
+  assert.equal(held.length, 3, "the horizontal leg is visible while a bottom connector is held");
+  assert.equal(held[1].x, start.x);
+  assert.equal(held[2].y, held[1].y);
+  await page.mouse.up();
   const next = (await read()).path;
-  assert.deepEqual(next.slice(0, 2), lead);
-  assert.equal(next[2].y, lead[1].y);
+  assert.deepEqual(next, held);
   const [x, y] = await screen(next[2]);
   await page.mouse.down({ button: "middle" });
   await page.mouse.move(x + 50, y + 25, { steps: 5 });
@@ -176,8 +195,8 @@ try {
   await page.keyboard.down("Meta");
   await page.mouse.wheel(0, -80);
   await page.keyboard.up("Meta");
-  await move(p(start.x + 130, lead[1].y + 4));
-  assert.deepEqual((await read()).path.slice(0, 2), lead, "panning and zooming keep the fixed lead");
+  await move(p(start.x + 130, held[1].y + 4));
+  assert.deepEqual((await read()).path.slice(0, 2), held.slice(0, 2), "panning and zooming keep the fixed lead");
   await page.keyboard.press("Escape");
   assert.equal((await read()).path, null);
   assert.equal((await read()).wires.length, 0);
