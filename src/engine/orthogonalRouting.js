@@ -539,6 +539,70 @@ export function spaceAutomaticOrthogonalRoute(options, midpoint, existingRoutes)
   return bestRoute;
 }
 
+function laneConflictCount(segments, others) {
+  let count = 0;
+  for (const segment of segments) {
+    for (const other of others) if (lanesCross(segment, other) || lanesOverlap(segment, other)) count += 1;
+  }
+  return count;
+}
+
+function bundleConflictCount(paths) {
+  let count = 0;
+  for (let i = 1; i < paths.length; i += 1) {
+    for (let j = 0; j < i; j += 1) count += laneConflictCount(paths[i], paths[j]);
+  }
+  return count;
+}
+
+// All sockets face into the same left-to-right corridor. Rising cables need
+// the opposite lane order from falling cables to keep their leads apart.
+export function untangleAutomaticOrthogonalBundle(members, getConstraints) {
+  const current = members.map(({ points }) => laneSegments(points));
+  let bestConflicts = bundleConflictCount(current);
+  if (!bestConflicts) return null;
+
+  const bent = members.filter(({ from, to }) => from.y !== to.y);
+  const laneOwners = bent.length ? bent : members;
+  const clearance = bent.length ? ORTHOGONAL_EXIT_OFFSET : 0;
+  const minX = Math.max(...laneOwners.map(({ from }) => from.x + clearance));
+  const span = AUTO_LANE_SPACING * Math.max(0, bent.length - 1);
+  const maxX = Math.min(...laneOwners.map(({ to }) => to.x - clearance)) - span;
+  if (minX > maxX) return null;
+  const existingXs = current.flatMap(segments => segments.filter(segment => segment.axis === "v").map(segment => segment.fixed));
+  const startX = existingXs.length ? (Math.min(...existingXs) + Math.max(...existingXs) - span) / 2 : (minX + maxX) / 2;
+  const center = Math.max(minX, Math.min(maxX, startX));
+  const byPortY = (a, b) => a.from.y - b.from.y || a.to.y - b.to.y ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const rising = bent.filter(({ from, to }) => from.y > to.y).sort(byPortY);
+  const falling = bent.filter(({ from, to }) => from.y < to.y).sort((a, b) => byPortY(b, a));
+  const orders = [[...rising, ...falling]];
+  if (rising.length && falling.length) orders.push([...falling, ...rising]);
+  const { bodies, fixedPaths } = getConstraints();
+  const fixed = fixedPaths.flatMap(laneSegments);
+  const fixedConflicts = current.map(segments => laneConflictCount(segments, fixed));
+
+  let best = null;
+  for (let step = 0; step <= AUTO_MAX_LANE_STEPS; step += 1) {
+    for (const start of step ? [center - step * AUTO_LANE_SPACING, center + step * AUTO_LANE_SPACING] : [center]) {
+      if (start < minX || start > maxX) continue;
+      for (const order of orders) {
+        const lanes = new Map(order.map((member, i) => [member.id, start + i * AUTO_LANE_SPACING]));
+        const routes = members.map(member => automaticMidpointRoute({ ...member, bodies }, lanes.get(member.id) ?? start));
+        if (routes.some(route => !route)) continue;
+        const paths = routes.map(({ from, to, routePoints }) => laneSegments([from, ...routePoints, to]));
+        const conflicts = bundleConflictCount(paths);
+        if (conflicts >= bestConflicts || paths.some((path, i) => laneConflictCount(path, fixed) > fixedConflicts[i])) continue;
+        best = routes.map(({ routePoints }) => routePoints);
+        if (conflicts === 0) return best;
+        bestConflicts = conflicts;
+      }
+    }
+    if (!bent.length) break;
+  }
+  return best;
+}
+
 const DRAW_LEG_TOLERANCE_PX = 7;
 
 function progressiveAxis(direction, corners) {

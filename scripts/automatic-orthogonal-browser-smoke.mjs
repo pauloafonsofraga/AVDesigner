@@ -49,6 +49,7 @@ try {
   const read = () => page.evaluate(() => {
     const b = activeEngineBridge(), wire = b.interactionRenderState().tempWire;
     return structuredClone({ raw: state.connections, paths: b.scene.wires.map(w => b.scene.wireRenderPolyline(w)),
+      positions: b.scene.devices.map(({ id, x, y }) => ({ id, x, y })),
       preview: wire && [wire.from, ...wire.routePoints, wire.to], history: b.commandIndex,
       progressive: Boolean(b.wireCreate?.progressive) });
   });
@@ -141,6 +142,69 @@ try {
     await rm(dir, { recursive: true, force: true });
   }
   console.log("PASS: reverse drag, Undo/Redo, .avd and exports");
+
+  const movedFixture = async (x = 781) => {
+    const project = fixture(x);
+    project.devices[0].y = 280;
+    project.devices[1].y = 600;
+    await load(project);
+    await page.evaluate(() => activeEngineBridge().centerCameraAtWorldPoint({ x: 560, y: 400 },
+      "auto-routing-move-smoke", { zoom: 0.75 }));
+    for (const i of [0, 1, 2]) {
+      const a = await port("source", i), b = await port("sink", i);
+      await drag(i === 1 ? b : a, i === 1 ? a : b);
+    }
+    return read();
+  };
+  const dragSink = async dy => {
+    const before = await read();
+    const sink = before.positions.find(device => device.id === "sink");
+    const grab = p(sink.x + 130, sink.y + 32);
+    await move(grab);
+    await page.mouse.down();
+    await move(p(grab.x, grab.y + dy));
+    const holding = await read();
+    assert.deepEqual(holding.raw, before.raw, "drag preview does not change committed routes");
+    assert.deepEqual(holding.positions, before.positions);
+    await page.mouse.up();
+    const after = await read();
+    assert.equal(after.history, before.history + 1, "the move and lane repair share one Undo entry");
+    assert.equal(after.positions.find(device => device.id === "sink").y, sink.y + dy);
+    const endpoints = wires => wires.map(({ id, from, to }) => ({ id, from, to }));
+    assert.deepEqual(endpoints(after.raw), endpoints(before.raw));
+    return after;
+  };
+  const assertUntangled = (snapshot, expected) => {
+    assert.deepEqual(snapshot.paths.map(lane), expected);
+    assert.ok(snapshot.paths.every((path, i) => snapshot.paths.slice(0, i)
+      .every(prior => !verticalCrossesLeads(path, prior) && !verticalCrossesLeads(prior, path))));
+  };
+  const down = await movedFixture();
+  assertUntangled(down, [520.5, 490.5, 460.5]);
+  const up = await dragSink(-640);
+  assertUntangled(up, [460.5, 490.5, 520.5]);
+  assert.ok(up.raw.every(wire => wire.routeAutomatic && !wire.manualRoute));
+  await page.locator("#undoAction").click();
+  assert.deepEqual((await read()).positions, down.positions);
+  assert.deepEqual((await read()).paths, down.paths);
+  await page.locator("#redoAction").click();
+  assert.deepEqual((await read()).positions, up.positions);
+  assert.deepEqual((await read()).paths, up.paths);
+  const moveSave = page.waitForEvent("download");
+  await page.locator("#saveProjectAs").click();
+  await load(await readFile(await (await moveSave).path()));
+  assert.deepEqual((await read()).paths, up.paths, "reopened .avd retains the reordered lanes");
+  await page.evaluate(() => activeEngineBridge().centerCameraAtWorldPoint({ x: 560, y: 400 },
+    "auto-routing-move-smoke", { zoom: 0.75 }));
+  assertUntangled(await dragSink(640), [520.5, 490.5, 460.5]);
+  console.log("PASS: moving the right device above and below untangles Auto routes on release, with atomic Undo/Redo and .avd reopen");
+
+  const cramped = await movedFixture(373);
+  const crampedAfter = await dragSink(-640);
+  assert.deepEqual(crampedAfter.paths.map(lane), cramped.paths.map(lane), "do not force new lanes into a too-narrow gap");
+  assert.ok(crampedAfter.paths.every(path =>
+    Math.abs(path[1].x - path[0].x) >= 33 && Math.abs(path[2].x - path[3].x) >= 33));
+  console.log("PASS: insufficient clearance keeps the existing lanes and outward connector stubs");
 
   const horizontal = fixture();
   const connector = horizontal.devices[0].templateOverride.connectors[1];

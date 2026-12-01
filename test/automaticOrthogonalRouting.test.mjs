@@ -69,6 +69,62 @@ test("Auto checks the opposite side if a candidate cannot clear the socket", () 
   assert.equal(automaticMidpointRoute({ ...connection, bodies: [{ x: 249, y: 130, width: 25, height: 50 }] }), null);
 });
 
+function bundleScene({ x = 781, lanes = [520.5, 490.5, 460.5, 370.5] } = {}) {
+  const project = cableTypeSelectionFixture();
+  project.wireMode = "orthogonal";
+  Object.assign(project.devices[1], { x, y: 320 });
+  project.connections = project.connections.map((wire, index) => {
+    const y = 170 + index * 64;
+    const bends = [p(lanes[index], y), p(lanes[index], y + 320)];
+    if (index === 3) return { ...wire, routeStyle: "orthogonal", manualRoute: true, manualRouteStyle: "orthogonal",
+      routePoints: [p(345.5, y), p(345.5, y + 85), p(370.5, y + 85), bends[1]] };
+    if (index === 1) return { ...wire, from: wire.to, to: wire.from, routeStyle: "orthogonal",
+      routeAutomatic: true, orthogonalRoutePoints: bends.reverse() };
+    return { ...wire, routeStyle: "orthogonal", routeAutomatic: true, orthogonalRoutePoints: bends };
+  });
+  const scene = new SceneGraph();
+  scene.setData(normalizeAvDesignerProject(project));
+  return scene;
+}
+
+test("moving one device flips crossed Auto lanes as a bundle without changing ports or authored bends", () => {
+  const scene = bundleScene();
+  const wires = scene.wires.slice(0, 3);
+  const endpoints = () => wires.map(w => [w.fromDeviceId, w.fromConnectorId, w.toDeviceId, w.toConnectorId]);
+  const ids = endpoints();
+  const lanes = () => wires.map(w => w.routePoints[0].x);
+  const manual = scene.getWire("cable-3");
+  const interior = structuredClone(manual.routePoints.slice(0, -1));
+  scene.moveDevicesBy(["sink"], 0, 40);
+  assert.deepEqual(lanes(), [520.5, 490.5, 460.5], "widening an already clean bundle keeps its lanes");
+  scene.moveDevicesBy(["sink"], 0, -680);
+  assert.deepEqual(lanes(), [460.5, 490.5, 520.5]);
+  assert.deepEqual(endpoints(), ids);
+  assert.deepEqual(wires[1].routePoints, [p(490.5, -86), p(490.5, 234)], "reverse-drawn cable preserves point order");
+  assert.deepEqual(manual.routePoints.slice(0, -1), interior);
+  scene.moveDevicesBy(["sink"], 0, 640);
+  assert.deepEqual(lanes(), [520.5, 490.5, 460.5]);
+  scene.moveDevicesBy(["source", "sink"], 50, 100);
+  assert.deepEqual(lanes(), [570.5, 540.5, 510.5], "moving both ends translates the existing routes");
+});
+
+test("insufficient room for a 30-unit bundle leaves the usual repaired ends", () => {
+  const scene = bundleScene({ x: 373, lanes: [332, 319, 306, 305] });
+  scene.moveDevicesBy(["sink"], 0, -640);
+  assert.deepEqual(scene.wires.slice(0, 3).map(w => w.routePoints[0].x), [332, 319, 306]);
+  assert.deepEqual(scene.getWire("cable-0").routePoints, [p(332, 170), p(332, -150)]);
+});
+
+test("the reroute avoids a third device in the proposed bend corridor", () => {
+  const scene = bundleScene();
+  scene.insertDevice({ id: "blocker", kind: "device", x: 450, y: 0, width: 100, height: 30 });
+  scene.moveDevicesBy(["sink"], 0, -640);
+  const lanes = scene.wires.slice(0, 3).map(w => w.routePoints[0].x);
+  assert.deepEqual(lanes.slice(1).map((x, i) => x - lanes[i]), [30, 30]);
+  assert.ok(lanes.every(x => x <= 450 || x >= 550), "no new lane goes through the third device");
+  assert.deepEqual([scene.getDevice("blocker").x, scene.getDevice("blocker").y], [450, 0]);
+});
+
 test("persisted fractional Auto lane is the same in the scene, export snapshot and collaboration replay", async () => {
   const project = cableTypeSelectionFixture();
   const [wire] = project.connections;

@@ -16,6 +16,7 @@ import {
   routePointsForMovedEndpoints,
   snapOrthogonalSegmentFixed,
   spaceAutomaticOrthogonalRoute,
+  untangleAutomaticOrthogonalBundle,
   shiftRoutePoints
 } from "./orthogonalRouting.js";
 import { wirePolylineFromPoints } from "./wirePath.js";
@@ -1509,9 +1510,54 @@ export class SceneGraph {
       this.dirtyDevices.add(deviceId);
       movedDeviceIds.push(deviceId);
     });
-    this.moveRoutePointsWithMovedObjects(movedDeviceIds, dx, dy, [...affectedWireIds]);
+    const wireIds = [...affectedWireIds];
+    this.moveRoutePointsWithMovedObjects(movedDeviceIds, dx, dy, wireIds);
+    if (dx || dy) this.untangleMovedAutoWires(new Set(movedDeviceIds), wireIds);
     affectedWireIds.forEach(wireId => this.dirtyWires.add(wireId));
-    this.refreshMovedDeviceIndexes(movedDeviceIds, [...affectedWireIds]);
+    this.refreshMovedDeviceIndexes(movedDeviceIds, wireIds);
+  }
+
+  untangleMovedAutoWires(movedIds, wireIds) {
+    const groups = new Map();
+    for (const id of wireIds) {
+      const wire = this.getWire(id);
+      if (!wire?.routeAutomatic || wire.manualRoute || !layerEditable(wire) || !this.isOrdinaryOrthogonalWire(wire) ||
+          movedIds.has(wire.fromDeviceId) === movedIds.has(wire.toDeviceId)) continue;
+      const fromDirection = this.orthogonalSocketDirection(wire, "from");
+      const toDirection = this.orthogonalSocketDirection(wire, "to");
+      if (!fromDirection.x || fromDirection.x !== -toDirection.x) continue;
+      const reversed = fromDirection.x < 0;
+      const [left, right] = reversed ? ["to", "from"] : ["from", "to"];
+      const leftId = wire[`${left}DeviceId`], rightId = wire[`${right}DeviceId`];
+      const key = JSON.stringify([leftId, rightId]);
+      const group = groups.get(key) || { leftId, rightId, members: [] };
+      group.members.push({ id, wire, reversed, from: this.endpointForWire(wire, left), to: this.endpointForWire(wire, right),
+        fromDirection: reversed ? toDirection : fromDirection, toDirection: reversed ? fromDirection : toDirection,
+        points: this.wireRenderPolyline(wire) });
+      groups.set(key, group);
+    }
+    for (const { leftId, rightId, members } of groups.values()) {
+      if (members.length < 2 || members.some(({ from, to }) => from.x >= to.x)) continue;
+      const routes = untangleAutomaticOrthogonalBundle(members, () => {
+        const area = inflateBounds(pointsBounds(members.flatMap(({ points }) => points)), 1);
+        const groupIds = new Set(members.map(({ id }) => id));
+        // The indexes still describe pre-drop positions. Include moved objects
+        // explicitly so a cable or box entering this corridor is not missed.
+        const nearbyDeviceIds = new Set([leftId, rightId, ...movedIds, ...this.spatialIndex.queryRect(area).map(hit => hit.id)]);
+        const bodies = [...nearbyDeviceIds].map(id => this.getDevice(id))
+          .filter(device => device && layerVisible(device) && ["device", "power-distro", "adapter", "rack"].includes(device.kind))
+          .map(deviceBounds);
+        const nearbyWireIds = new Set([...wireIds, ...this.wireIndex.queryRect(area).map(hit => hit.payload?.wire?.id)]);
+        const fixedPaths = [...nearbyWireIds].filter(id => id && !groupIds.has(id)).map(id => this.getWire(id))
+          .filter(wire => wire?.routeStyle === "orthogonal" && layerVisible(wire) && !this.isWireHiddenByLoom(wire.id))
+          .map(wire => this.wireRenderPolyline(wire));
+        return { bodies, fixedPaths };
+      });
+      routes?.forEach((points, i) => {
+        const { wire, reversed } = members[i];
+        wire.routePoints = reversed ? points.reverse() : points;
+      });
+    }
   }
 
   rotateAdapter(deviceId, rotation, affectedIds = null) {
