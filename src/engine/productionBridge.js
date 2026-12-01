@@ -2767,8 +2767,8 @@ class ProductionEngineBridge {
       // Context-menu events can round CSS coordinates that pointermove kept fractional.
       const point = hover && Math.hypot(hover.x - clicked.x, hover.y - clicked.y) <= 1.5 ? hover : clicked;
       const world = screenToWorld(this.camera, point);
+      this.wireCreate.routePoints.pop();
       this.updateWireCreationPointer(world, point);
-      this.lockProgressiveWireLeg(world);
       this.scheduleRender();
       return;
     }

@@ -86,6 +86,15 @@ try {
     assert.deepEqual(first.path, held.path, "releasing fixes the bend without changing the preview");
     assert.deepEqual(first.corners, [initial[1]]);
     assert.equal(first.wires.length, 0);
+    await click(p(440, 265), { button: "right" });
+    const backToStart = await read();
+    assert.ok(backToStart.active, "stepping back past the first bend keeps the draft open");
+    assert.deepEqual(backToStart.corners, []);
+    assert.deepEqual(backToStart.path, held.path, "the undone bend becomes a preview again");
+    await click(p(440, 265), { button: "right" });
+    assert.deepEqual(await read(), backToStart, "right-click with no fixed bend does nothing");
+    await click(p(440, 265));
+    assert.deepEqual((await read()).corners, [a], "left-click can fix the first bend again");
     await move(p(a.x + 22 / zoom, a.y + 3 / zoom));
     assert.deepEqual((await read()).path, initial, "sub-threshold travel cannot create a vertical leg");
     await move(p(a.x + 4 / zoom, 265));
@@ -119,11 +128,18 @@ try {
     assert.equal(horizontal[3].y, b.y);
     assert.equal(horizontal[4].x, horizontal[3].x);
     near(horizontal[4].y, b.y + 45);
-    await click(p(615, b.y + 45), { button: "right" });
+    await click(p(615, b.y + 45));
     const fixed = (await read()).corners;
-    assert.deepEqual(fixed, horizontal.slice(1, -1), "the right-click fixes only the horizontal leg");
-    assert.deepEqual((await read()).path, horizontal);
-    assert.equal((await read()).wires.length, 0);
+    assert.deepEqual(fixed, horizontal.slice(1, -1), "the left click fixes only the horizontal leg");
+    await click(p(615, b.y + 45), { button: "right" });
+    const backOne = await read();
+    assert.ok(backOne.active);
+    assert.deepEqual(backOne.corners, [a, b], "right-click removes only the most recent fixed bend");
+    assert.deepEqual(backOne.path, horizontal);
+    assert.equal(backOne.wires.length, 0);
+    assert.equal(backOne.history, first.history);
+    await click(p(615, b.y + 45));
+    assert.deepEqual((await read()).corners, fixed);
     const wrong = await port("sink", "port-3");
     await move(wrong);
     const rejected = await read();
@@ -154,7 +170,7 @@ try {
     assert.equal((await read()).wires.length, 0);
     await page.locator("#redoAction").click();
     assert.deepEqual((await read()).savedPaths, committed.savedPaths);
-    console.log(`PASS: hold, release, alternating legs, jitter, right-click, rejection and one-click commit at ${zoom * 100}%`);
+    console.log(`PASS: hold, release, alternating legs, right-click step back, rejection and one-click commit at ${zoom * 100}%`);
   }
   const save = page.waitForEvent("download");
   await page.locator("#saveProjectAs").click();
