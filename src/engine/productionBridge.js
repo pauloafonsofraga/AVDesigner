@@ -82,6 +82,8 @@ import { isLedSurfaceCompatibleCableType } from "./ledSurfaceModel.js";
 import {
   buildPreviewOrthogonalInteriorPoints,
   createOrthogonalRouteModel,
+  finishProgressiveOrthogonalRoute,
+  progressiveOrthogonalTip,
   orthogonalWirePoints,
   orthogonalRouteDiagnostics,
   sameOrthogonalRouteGeometry,
@@ -2286,6 +2288,19 @@ class ProductionEngineBridge {
       this.beginPan(point, event.pointerId);
       return;
     }
+    if (this.wireCreate?.progressive?.active && event.button === 0 && this.activeCanvasTool()) {
+      this.cancelActiveInteraction("layout-tool-selected", { updateHud: false });
+    }
+    if (this.wireCreate?.progressive?.active) {
+      const progressive = this.wireCreate.progressive;
+      if (event.button === 0 && !event.ctrlKey && progressive.pointerId == null) {
+        event.preventDefault();
+        this.capturePointer(event.pointerId);
+        progressive.pointerId = event.pointerId;
+        this.scheduleRender();
+      }
+      return;
+    }
     if (this.multiCoreRoutePlacement && event.button === 0) {
       event.preventDefault(); event.stopImmediatePropagation();
       this.placeMultiCoreRoutePoint(screenToWorld(this.camera, point)); return;
@@ -2571,7 +2586,7 @@ class ProductionEngineBridge {
       }
       this.clearHoverState("wire-create-start", { render: false });
       this.scene.selectConnectorOnly(connectorHit.connector.device.id, connectorHit.connector.connector.id);
-      this.beginWireCreate(connectorHit.connector, world);
+      this.beginWireCreate(connectorHit.connector, world, { progressivePointer: event.pointerType === "mouse" ? event.pointerId : null });
       this.updateSelectionHud();
       this.updateInteractionHud("wire-create", connectorHit);
       this.scheduleRender();
@@ -2744,6 +2759,18 @@ class ProductionEngineBridge {
     }
     event.preventDefault();
     event.stopPropagation();
+    if (this.wireCreate?.progressive && !this.panState) {
+      if (!this.wireCreate.progressive.active) return;
+      const clicked = this.eventPoint(event);
+      const hover = this.hoverState.screenPoint;
+      // Context-menu events can round CSS coordinates that pointermove kept fractional.
+      const point = hover && Math.hypot(hover.x - clicked.x, hover.y - clicked.y) <= 1.5 ? hover : clicked;
+      const world = screenToWorld(this.camera, point);
+      this.updateWireCreationPointer(world, point);
+      this.lockProgressiveWireLeg(world);
+      this.scheduleRender();
+      return;
+    }
     if (this.dragSession || this.pendingDrag || this.pendingWireRewire || this.pendingJumpPress || this.jumpLinkCreate || this.panState || this.routePointDrag || this.wireSegmentDrag || this.wireCreate || this.resizeSession || this.marqueeState || this.qsfpBreakoutGesture) {
       this.cancelActiveInteraction("context-menu", { updateHud: false });
     }
@@ -3046,27 +3073,7 @@ class ProductionEngineBridge {
       if (!this.activatePendingWireRewire(screenToWorld(this.camera, point))) return;
     }
     if (this.wireCreate) {
-      const world = screenToWorld(this.camera, point);
-      const gateway = !this.wireCreate.loomId
-        ? hitTestLoom(this.scene, world, this.hitToleranceWorld()) : null;
-      this.wireCreate.gatewayHover = gateway?.part === "sideA" || gateway?.part === "sideB" ? gateway : null;
-      const connectorHit = hitTestConnector(this.scene, world, this.connectorHitToleranceWorld(), this.camera.zoom);
-      const surfaceHit = connectorHit.connector
-        ? { target: null, candidates: 0, ms: 0 }
-        : hitTestLedSurfaceTarget(this.scene, world, this.wireCreate.from);
-      const targetHit = this.wireCreate.gatewayHover ? null : connectorHit.connector || surfaceHit.target;
-      this.setHoverState({
-        ...emptyHoverState(),
-        connector: targetHit,
-        screenPoint: point,
-        hitMs: connectorHit.ms + surfaceHit.ms,
-        candidateCount: connectorHit.candidates + surfaceHit.candidates
-      }, "wire-create");
-      this.wireCreate.pointerWorld = world;
-      this.wireCreate.target = targetHit;
-      this.wireCreate.compatibility = this.currentWireCompatibility();
-      this.recordCompatibilityHoverDiagnostic(this.wireCreate.compatibility);
-      this.updateInteractionHud("wire-create", { ...connectorHit, connector: targetHit });
+      this.updateWireCreationPointer(screenToWorld(this.camera, point), point);
       this.hud.setMetric("pointermove", `${(performance.now() - pointerStart).toFixed(3)} ms`);
       this.scheduleRender();
       return;
@@ -3133,6 +3140,32 @@ class ProductionEngineBridge {
     }
     const point = this.eventPoint(event);
     if (this.qsfpBreakoutPointerUp?.(event, point)) return;
+    const progressive = this.wireCreate?.progressive;
+    if (progressive && !this.panState) {
+      if (progressive.active) {
+        if (event.button === 0 && event.pointerId === progressive.pointerId) {
+          progressive.pointerId = null;
+          const world = screenToWorld(this.camera, point);
+          this.updateWireCreationPointer(world, point);
+          if (this.wireCreate.target) this.completeWireCreate();
+          else this.lockProgressiveWireLeg(world);
+          this.releasePointerCapture(event.pointerId);
+        }
+        this.scheduleRender();
+        return;
+      }
+      if (event.button === 0 && event.pointerId === progressive.pointerId) {
+        const world = screenToWorld(this.camera, point);
+        if (!this.wireCreate.gatewayHover && (!this.wireCreate.target || !this.currentWireCompatibility().valid)
+            && this.lockProgressiveWireLeg(world)) {
+          progressive.pointerId = null;
+          this.releasePointerCapture(event.pointerId);
+          this.scheduleRender();
+          return;
+        }
+        delete this.wireCreate.progressive;
+      }
+    }
     if ((this.loomCreationActive || (this.wireCreate?.manual && !this.wireCreate.rewire)) && !this.panState) {
       this.releasePointerCapture(event.pointerId);
       this.scheduleRender();
@@ -3297,6 +3330,10 @@ class ProductionEngineBridge {
     if (this.qsfpBreakoutGesture?.pointerId != null && this.qsfpBreakoutGesture.pointerId === event.pointerId) {
       this.cancelQsfpBreakoutGesture(); this.updateSelectionHud(); return;
     }
+    if (this.wireCreate?.progressive?.active) {
+      this.wireCreate.progressive.pointerId = null;
+      return;
+    }
     if ((this.wireCreate?.manual && !this.wireCreate.rewire)
       || (this.wireCreate?.loomId && this.wireCreate.rewire?.pointerId == null)) return;
     const pointerId = this.pendingJumpPress?.pointerId ?? this.jumpLinkCreate?.pointerId
@@ -3335,7 +3372,7 @@ class ProductionEngineBridge {
         this.scheduleRender();
         return;
       }
-      if (this.wireCreate?.manual) {
+      if (this.wireCreate?.manual || this.wireCreate?.progressive?.active) {
         consumeEngineShortcut(event);
         this.wireCreate.routePoints.pop();
         this.scheduleRender();
@@ -4362,13 +4399,17 @@ class ProductionEngineBridge {
 
   beginWireCreate(connectorHit, worldPoint, options = {}) {
     this.clearJumpMoveArm("wire-create-start", { updateHud: false });
+    const routeStyle = this.currentWireRouteMode();
+    const direction = routeStyle === "orthogonal" && options.progressivePointer != null
+      ? this.progressiveWireSocket(connectorHit, "from") : null;
     this.wireCreate = {
       from: connectorHit,
       pointerWorld: { ...worldPoint },
       target: null,
       compatibility: null,
       manual: this.currentWirePlacementMode?.() === "manual" && !options.multiLedSources?.length,
-      routeStyle: this.currentWireRouteMode(),
+      routeStyle,
+      ...(direction ? { progressive: { direction, pointerId: options.progressivePointer, active: false } } : {}),
       routePoints: [],
       multiLedSources: options.multiLedSources?.map(source => ({
         deviceId: source.deviceId,
@@ -4379,6 +4420,73 @@ class ProductionEngineBridge {
     this.lastCompatibilityTargetKey = "";
     this.canvas.classList.add("dragging", "wire-creating");
     this.updateCanvasCursor();
+  }
+
+  updateWireCreationPointer(world, point) {
+    const state = this.wireCreate;
+    const gateway = !state.loomId && !state.progressive?.active
+      ? hitTestLoom(this.scene, world, this.hitToleranceWorld()) : null;
+    state.gatewayHover = gateway?.part === "sideA" || gateway?.part === "sideB" ? gateway : null;
+    const connectorHit = hitTestConnector(this.scene, world, this.connectorHitToleranceWorld(), this.camera.zoom);
+    const surfaceHit = connectorHit.connector ? { target: null, candidates: 0, ms: 0 }
+      : hitTestLedSurfaceTarget(this.scene, world, state.from);
+    state.pointerWorld = world;
+    state.target = state.gatewayHover ? null : connectorHit.connector || surfaceHit.target;
+    this.setHoverState({
+      ...emptyHoverState(),
+      connector: state.target,
+      screenPoint: point,
+      hitMs: connectorHit.ms + surfaceHit.ms,
+      candidateCount: connectorHit.candidates + surfaceHit.candidates
+    }, "wire-create");
+    state.compatibility = this.currentWireCompatibility();
+    this.recordCompatibilityHoverDiagnostic(state.compatibility);
+    this.updateInteractionHud("wire-create", { ...connectorHit, connector: state.target });
+  }
+
+  progressiveWireSocket(hit, end) {
+    if (!hit?.connector || hit.device?.visual?.adapterMapping?.branchCount || hit.device?.multiCoreIdentity ||
+        isIntegratedCableType(engineConnectorCompatibilityType(hit.connector))) return null;
+    return this.scene.orthogonalSocketDirection(wireEndpointPayloadForHit(hit, end), end);
+  }
+
+  lockProgressiveWireLeg(pointer) {
+    const state = this.wireCreate;
+    const { direction } = state.progressive;
+    const from = this.scene.endpointForWire(wireEndpointPayloadForHit(state.from, "from"), "from");
+    const tip = progressiveOrthogonalTip({ from, corners: state.routePoints, direction,
+      pointer, zoom: this.camera.zoom, lock: true });
+    if (tip === state.routePoints.at(-1) || !state.routePoints.length &&
+        tip.x === Math.round(from.x) && tip.y === Math.round(from.y)) return false;
+    state.routePoints.push(tip);
+    state.pointerWorld = pointer;
+    state.progressive.active = true;
+    return true;
+  }
+
+  progressiveWireRoute(state, compatibility) {
+    const wire = { ...wireEndpointPayloadForHit(state.from, "from"), ...wireEndpointPayloadForHit(state.target, "to") };
+    const from = this.scene.endpointForWire(wire, "from");
+    const corners = state.routePoints;
+    const { active, direction } = state.progressive;
+    let targetError = "";
+    if (active && state.target && compatibility.valid) {
+      const toDirection = this.progressiveWireSocket(state.target, "to");
+      const ordinary = toDirection && !compatibility.cableAssembly && !isIntegratedCableType(compatibility.resolvedCableType);
+      const sourceDirection = this.progressiveWireSocket(state.from, "from");
+      const sourceUnchanged = sourceDirection?.x === direction.x && sourceDirection?.y === direction.y;
+      const route = ordinary && sourceUnchanged && finishProgressiveOrthogonalRoute({
+        from, corners, direction, to: this.scene.endpointForWire(wire, "to"), toDirection,
+        bodies: [state.from.device, state.target.device]
+      });
+      if (route) return { ...route, manualRoute: true, canComplete: true };
+      targetError = !sourceUnchanged ? "The source connector changed. Cancel and start again."
+        : ordinary ? "No clear connector entry from the current bend." : "Choose an ordinary cable connector.";
+    }
+    const tip = progressiveOrthogonalTip({ from, corners, direction, pointer: state.pointerWorld, zoom: this.camera.zoom });
+    return { from: { x: Math.round(from.x), y: Math.round(from.y) }, to: tip,
+      routePoints: tip === corners.at(-1) ? corners.slice(0, -1) : corners,
+      routeStyle: "orthogonal", manualRoute: active, targetError };
   }
 
   beginPendingWireRewire(hit, endpoint, start, world, pointerId) {
@@ -4836,6 +4944,9 @@ class ProductionEngineBridge {
   }
 
   ordinaryWireCreationRoute(state, compatibility) {
+    if (state?.progressive?.active || state?.progressive && !state.target && !state.gatewayHover && !state.loomId) {
+      return this.progressiveWireRoute(state, compatibility);
+    }
     if (!state?.from?.point || state.routeStyle !== "orthogonal" || state.rewire || state.loomId ||
         state.gatewayHover || state.multiLedSources?.length || state.routePoints.length ||
         compatibility?.cableAssembly || isIntegratedCableType(compatibility?.resolvedCableType)) return null;
@@ -4861,6 +4972,12 @@ class ProductionEngineBridge {
     const source = state?.from;
     const target = state?.target;
     const compatibility = source && target ? this.currentWireCompatibility() : null;
+    const creationRoute = source && target ? this.ordinaryWireCreationRoute?.(state, compatibility) : null;
+    if (state?.progressive?.active && (!compatibility?.valid || !creationRoute?.canComplete)) {
+      this.hud?.setMetric("wire target", compatibility?.reason || creationRoute?.targetError || "");
+      this.updateInteractionHud("wire-create rejected");
+      return;
+    }
     this.wireCreate = null;
     this.lastCompatibilityTargetKey = "";
     this.canvas.classList.remove("dragging", "wire-creating");
@@ -4881,7 +4998,6 @@ class ProductionEngineBridge {
     const wireTarget = canonical.targetHit;
     const reversed = wireSource !== source;
     const metadata = this.wireMetadataForHits(wireSource, wireTarget, compatibility);
-    const creationRoute = this.ordinaryWireCreationRoute?.(state, compatibility);
     if (creationRoute?.blocked) {
       this.updateInteractionHud("wire-create blocked by socket geometry");
       return;
@@ -4914,7 +5030,7 @@ class ProductionEngineBridge {
       signalIndex: signalIndexForLedSurfaceWireHits(wireSource, wireTarget),
       routeStyle: route.routeStyle,
       routePoints: route.routePoints,
-      manualRoute: Boolean(state?.manual),
+      manualRoute: Boolean(state?.manual || creationRoute?.manualRoute),
       loomId: state?.loomId || "",
       loomEntrySide: loomRouting?.loomEntrySide || state?.loomEntrySide || "",
       loomEntryRoutePoints: loomRouting?.loomEntryRoutePoints || state?.loomEntryRoutePoints || [],
@@ -5906,13 +6022,13 @@ class ProductionEngineBridge {
 
   interactionRenderState() {
     const compatibility = this.currentWireCompatibility();
+    const creationRoute = this.ordinaryWireCreationRoute?.(this.wireCreate, compatibility);
     const rejectionReason = this.wireCreate?.rewire
       ? this.wireRewireRejectionReason(this.wireCreate.target, compatibility)
-      : compatibility.reason;
+      : compatibility.reason || creationRoute?.targetError;
     const wireTargetValid = this.wireCreate?.target ? compatibility.valid && !rejectionReason : false;
     const tempTo = this.wireCreate?.gatewayHover?.point || this.wireCreate?.target?.point || this.wireCreate?.pointerWorld;
     const rewire = this.wireCreate?.rewire;
-    const creationRoute = this.ordinaryWireCreationRoute?.(this.wireCreate, compatibility);
     const target = this.wireCreate?.target;
     const repaired = rewire && target && !this.wireCreate.loomId && !this.wireCreate.gatewayHover
       ? this.scene.previewOrthogonalRewire?.(rewire.originalWire, rewire.detachedSide, target.device.id,
@@ -5945,7 +6061,7 @@ class ProductionEngineBridge {
         colorSegments: Object.freeze([...(this.wireCreate.colorSegments || [])]),
         routeStyle: tempRoute.routeStyle,
         routePoints: tempRoute.routePoints,
-        manualRoute: Boolean(this.wireCreate.manual),
+        manualRoute: Boolean(this.wireCreate.manual || creationRoute?.manualRoute),
         opacity: this.wireCreate.manual ? 0.5 : 1,
         sourceHit: rewire?.detachedSide === "from" ? this.wireCreate.target : this.wireCreate.from,
         targetHit: this.wireCreate.target,
@@ -6039,8 +6155,10 @@ class ProductionEngineBridge {
       selectedQsfpBreakout: this.scene.selectedBreakout,
       selectedRoutePoints: this.scene.selectedRoutePointKeys,
       suppressedWireIds: rewire ? new Set([rewire.wireId]) : new Set(),
-      wireCreationNotice: this.wireCreate?.target && compatibility.valid && creationRoute?.blocked
-        ? "No clear connector exit" : "",
+      wireCreationNotice: this.wireCreate?.target
+        ? this.wireCreate.progressive?.active ? rejectionReason || ""
+          : compatibility.valid && creationRoute?.blocked ? "No clear connector exit" : ""
+        : "",
       tempWire: multiTempWires[0] || tempWire,
       tempWires: loomEntryTempWire ? [loomEntryTempWire, tempWire].filter(Boolean) : multiTempWires,
       gatewayHover: this.wireCreate?.gatewayHover || null,

@@ -426,6 +426,57 @@ function crossesBody(a, b, rect) {
     rangesOverlap(Math.min(a.x, b.x), Math.max(a.x, b.x), rect.x, rect.x + rect.width);
 }
 
+const DRAW_LEG_TOLERANCE_PX = 7;
+
+function progressiveAxis(direction, corners) {
+  return Boolean(direction.x) !== Boolean(corners.length % 2) ? "x" : "y";
+}
+
+export function progressiveOrthogonalTip({ from, corners, direction, pointer, zoom, lock = false }) {
+  const origin = corners.at(-1) || routePoint(from);
+  const axis = progressiveAxis(direction, corners);
+  const coord = routeCoord(pointer[axis]);
+  const travel = coord - origin[axis];
+  const threshold = DRAW_LEG_TOLERANCE_PX / zoom;
+  if (Math.abs(travel) < threshold || !corners.length &&
+      travel * direction[axis] < (lock ? ORTHOGONAL_EXIT_OFFSET : threshold)) return origin;
+  return { ...origin, [axis]: coord };
+}
+
+// Only the final joint is resolved here. Every bend the user has fixed is
+// carried through unchanged, even when a different joint would be shorter.
+export function finishProgressiveOrthogonalRoute({ from, corners, direction, to, toDirection, bodies = [] }) {
+  if (!corners.length || !toDirection) return null;
+  const start = routePoint(from);
+  if (!exitsOutward(start, corners[0], direction, ORTHOGONAL_EXIT_OFFSET) ||
+      corners.slice(1).some((corner, i) => !segmentOrientation(corners[i], corner))) return null;
+  const end = routePoint(to), stub = outwardStub(end, toDirection);
+  const origin = corners.at(-1), previous = corners.at(-2) || start;
+  const axis = progressiveAxis(direction, corners);
+  const middle = routeCoord((origin[axis] + stub[axis]) / 2);
+  const paths = [
+    [origin, { ...origin, [axis]: stub[axis] }, stub, end],
+    [origin, { ...origin, [axis]: middle }, { ...stub, [axis]: middle }, stub, end]
+  ];
+  for (const candidate of paths) {
+    const path = [];
+    for (const p of routePointsWithoutCollinearCollapse(candidate)) {
+      if (path.length > 1 && redundantPoint(path.at(-2), path.at(-1), p)) path.pop();
+      path.push(p);
+    }
+    if (path.length < 2 || !exitsOutward(end, path.at(-2), toDirection, ORTHOGONAL_EXIT_OFFSET)) continue;
+    if (isCollinear(previous, origin, path[1]) && !redundantPoint(previous, origin, path[1])) continue;
+    if (path.slice(1).some((p, i) => {
+      const a = path[i], before = path[i - 1];
+      return !segmentOrientation(a, p) || bodies.some(rect => crossesBody(a, p, rect)) ||
+        before && isCollinear(before, a, p) && !redundantPoint(before, a, p);
+    })) continue;
+    return { from: start, to: end, routeStyle: "orthogonal",
+      routePoints: [...corners, ...path.slice(1, -1)] };
+  }
+  return null;
+}
+
 // This only considers the two attached bodies, not other obstacles on the canvas.
 export function planOrthogonalCreation({ from, to, fromDirection, toDirection, bodies = [], baseline = [] }) {
   const a = routePoint(from), b = routePoint(to);
